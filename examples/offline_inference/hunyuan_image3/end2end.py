@@ -15,6 +15,7 @@ from vllm_omni.diffusion.models.hunyuan_image3.prompt_utils import (
 )
 from vllm_omni.entrypoints.omni import Omni
 from vllm_omni.inputs.data import OmniPromptType
+import time
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_DEPLOY_CONFIG = str(_REPO_ROOT / "vllm_omni" / "deploy" / "hunyuan_image_3_moe.yaml")
@@ -147,6 +148,12 @@ def main():
 
     deploy_config = args.deploy_config or _MODALITY_DEFAULT_DEPLOY_CONFIG[args.modality]
 
+    profiler_enabled = bool(os.getenv("VLLM_TORCH_PROFILER_DIR"))
+    profiler_config={
+        "profiler": "torch",
+        "torch_profiler_dir": "./perf_traces",
+    }
+
     omni_kwargs = {
         "model": args.model,
         "vae_use_tiling": args.vae_use_tiling,
@@ -157,6 +164,7 @@ def main():
         "diffusion_kv_cache_dtype": args.diffusion_kv_cache_dtype,
         "diffusion_kv_cache_skip_steps": args.diffusion_kv_cache_skip_steps,
         "diffusion_kv_cache_skip_layers": args.diffusion_kv_cache_skip_layers,
+        "profiler_config": profiler_config,
     }
 
     if additional_config is not None:
@@ -164,6 +172,9 @@ def main():
     omni_kwargs["deploy_config"] = deploy_config
 
     omni = Omni(**omni_kwargs)
+    if profiler_enabled:
+        print("[Profiler] Starting profiling...")
+        omni.start_profile()
 
     prompts = args.prompts or ["A cute cat"]
     input_images: list = []
@@ -282,12 +293,14 @@ def main():
 
     # When --stream is set, print AR CoT text token-by-token in real time.
     # Otherwise, collect and print the full AR text once when stage 0 finishes.
+    generation_start = time.perf_counter()
     omni_outputs = omni.generate(
         prompts=formatted_prompts,
         sampling_params_list=params_list,
         py_generator=True,
         use_tqdm=False,
     )
+
     img_idx = 0
     for req_output in omni_outputs:
         ro = req_output
@@ -315,6 +328,29 @@ def main():
                 img.save(save_path)
                 print(f"\n[Output] Saved image to {save_path}")
             img_idx += 1
+
+    generation_end = time.perf_counter()
+    generation_time = generation_end - generation_start
+
+    # Print profiling results
+    print(f"\nTotal generation time: {generation_time:.4f} seconds ({generation_time * 1000:.2f} ms)")
+    if profiler_enabled:
+        print("\n[profiler] stopping profiler and collecting results...")
+        profile_results = omni.stop_profile()
+        if profile_results and isinstance(profile_results, dict):
+            traces = profile_results.get("traces", [])
+            print("\n" + "=" * 60)
+            print("PROFILING RESULTS:")
+            for rank, trace in enumerate(traces):
+                print(f"\nRank {rank}:")
+                if trace:
+                    print(f"  • Trace: {trace}")
+            if not traces:
+                print("  No traces collected.")
+            print("=" * 60)
+        else:
+            print("[Profiler] No valid profiling data returned.")
+
 
 
 if __name__ == "__main__":
