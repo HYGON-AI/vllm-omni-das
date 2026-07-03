@@ -59,6 +59,7 @@ def is_flash_attn_4_available() -> bool:
 # Bind via aliases so mypy does not treat each candidate import as a redefinition.
 flash_attn_func: FlashAttnFn | None = None
 flash_attn_varlen_func: FlashAttnFn | None = None
+sparse_attn_with_sla: FlashAttnFn | None = None
 
 if current_omni_platform.is_rocm():
     # ROCm: try Aiter first
@@ -86,6 +87,7 @@ if current_omni_platform.is_rocm():
             from flash_attn.flash_attn_interface import (  # noqa: F401
                 flash_attn_func,
                 flash_attn_varlen_func,
+                sparse_attn_with_sla,
             )
         except (ImportError, ModuleNotFoundError):
             pass
