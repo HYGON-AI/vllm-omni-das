@@ -13,6 +13,11 @@ connectors:
       codec_left_context_frames: 72
       initial_codec_chunk_frames: 1
       decode_enable_tf32: true
+      codec_chunk_schedule_frames:
+      - 2
+      - 8
+      - 32
+      - 150
 stages:
 - stage_id: 0
   max_num_seqs: 16
