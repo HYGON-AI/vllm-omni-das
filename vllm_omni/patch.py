@@ -570,12 +570,4 @@ def _patch_cumem_free_callback_cuda() -> None:
     )
 
 
-try:
-    from vllm.platforms import current_platform
-
-    _patch_cumem = current_platform.is_cuda()
-except Exception:  # noqa: BLE001
-    _patch_cumem = False
-
-if _patch_cumem:
-    _patch_cumem_free_callback_cuda()
+_patch_cumem_free_callback_cuda()
