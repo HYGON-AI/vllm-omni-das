@@ -1,0 +1,24 @@
+# Qwen3-Omni thinker-only ASR deployment on two HCU devices.
+# The 0.29 Omni API uses deploy_config, not legacy stage_configs_path.
+pipeline: qwen3_omni_moe_thinker_only
+distributed_executor_backend: mp
+enable_prefix_caching: false
+trust_remote_code: true
+
+stages:
+  - stage_id: 0
+    devices: "0,1"
+    tensor_parallel_size: 2
+    max_num_seqs: 64
+    gpu_memory_utilization: 0.9
+    enforce_eager: false
+    moe_backend: aiter
+    attention_backend: FLASH_ATTN
+    default_sampling_params:
+      temperature: 0.4
+      top_p: 0.9
+      top_k: 1
+      max_tokens: 2048
+      seed: 42
+      detokenize: true
+      repetition_penalty: 1.05

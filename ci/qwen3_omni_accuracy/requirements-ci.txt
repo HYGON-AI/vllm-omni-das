@@ -1,0 +1,2 @@
+# Streaming the multi-GB WenetSpeech metadata; audio/model deps live in the image.
+ijson==3.4.0
