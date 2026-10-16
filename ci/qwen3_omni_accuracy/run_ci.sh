@@ -115,13 +115,20 @@ for SPLIT in net meeting; do
   else
     MAX_CER="$WENET_MEETING_MAX_CER"
   fi
-  if python "$SCRIPTS/run_ci_asr.py" \
+  GATE_ARGS=(--max-cer "$MAX_CER")
+  TEST_TIMEOUT=()
+  if [ "${QWEN3_DIAGNOSTIC_MODE:-0}" = 1 ]; then
+    echo "Diagnostic mode: one-split inference must complete; CER threshold is not applied."
+    GATE_ARGS=(--calibrate)
+    TEST_TIMEOUT=(timeout -k 30s 40m)
+  fi
+  if "${TEST_TIMEOUT[@]}" python "$SCRIPTS/run_ci_asr.py" \
     --manifest "$WENET_MANIFEST_DIR/wenetspeech_test_${SPLIT}.jsonl" \
     --data-root "$WENET_DATA_ROOT" \
     --model "$QWEN3_MODEL" \
     --deploy-config "$SCRIPTS/qwen3_omni_thinker_tp2_eval.yaml" \
     --sample-size "${WENET_SAMPLE_SIZE:-0}" \
-    --max-cer "$MAX_CER" \
+    "${GATE_ARGS[@]}" \
     --output-dir "$REPORT/$SPLIT" 2>&1 | tee "$REPORT/$SPLIT.log"; then
     echo "$SPLIT: PASS"
   else
