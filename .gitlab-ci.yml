@@ -104,6 +104,9 @@ qwen3-omni-asr:
   image: "$QWEN3_TEST_IMAGE"
   variables:
     VLLM_ROCM_USE_AITER_MOE: "1"
+    # Temporary MR diagnostic: validate one inference per split before the full accuracy run.
+    WENET_SAMPLE_SIZE: "1"
+    QWEN3_DIAGNOSTIC_MODE: "1"
   tags:
     - "$QWEN3_DCU_RUNNER_TAG"
   rules:
