@@ -323,12 +323,18 @@ def run_batches(
     for batch_start in range(0, len(rows), batch_size):
         batch_rows = rows[batch_start : batch_start + batch_size]
         batch_started = time.perf_counter()
+        log_progress = os.environ.get("QWEN3_DIAGNOSTIC_MODE") == "1" or batch_start % (50 * batch_size) == 0
+        if log_progress:
+            print(json.dumps({"event": "batch_start", "index": batch_start + 1,
+                              "total": len(rows), "id": batch_rows[0]["id"]}), flush=True)
         try:
             task = batch_rows[0]["task"]
             if any(row["task"] != task for row in batch_rows):
                 raise ValueError("a generation batch must contain exactly one task")
             batch_inputs = [build_vllm_input(processor, row) for row in batch_rows]
             sampling = sampling_factory(**task_sampling(task))
+            if log_progress:
+                print(json.dumps({"event": "generate_start", "index": batch_start + 1}), flush=True)
             outputs = omni.generate(
                 batch_inputs,
                 [sampling],
@@ -342,6 +348,9 @@ def run_batches(
                 record["batch_latency_s"] = batch_latency
                 record["latency_s"] = average_latency
             append_jsonl_rows(output_path, output_records)
+            if log_progress:
+                print(json.dumps({"event": "batch_done", "index": batch_start + 1,
+                                  "elapsed_s": batch_latency}), flush=True)
         except Exception as error:
             batch_latency = time.perf_counter() - batch_started
             average_latency = batch_latency / len(batch_rows)
@@ -359,6 +368,8 @@ def run_batches(
                 for row in batch_rows
             ]
             append_jsonl_rows(error_path, error_records)
+            print(json.dumps({"event": "batch_error", "index": batch_start + 1,
+                              "elapsed_s": batch_latency, "error": str(error)}), flush=True)
             raise
 
 
@@ -402,6 +413,8 @@ def main(argv=None):
         model=arguments.model,
         dtype=arguments.dtype,
         deploy_config=str(arguments.deploy_config),
+        init_timeout=1800,
+        stage_init_timeout=1800,
     )
     engine_init_s = time.perf_counter() - init_started
     try:
