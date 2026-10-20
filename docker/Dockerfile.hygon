@@ -3,21 +3,25 @@
 #     -f docker/Dockerfile.hygon \
 #     --build-arg BASE_IMAGE="$IMAGE" \
 #     --build-arg VLLM_HCU_REF="v0.28.1-dev" \
+#     --build-arg VLLM_OMNI_VERSION_OVERRIDE="0.29.0rc1" \
 #     -t vllm-omni:0.29.0rc1-hygon .
 #
-# Required: --build-arg BASE_IMAGE=...; use a fixed tag or digest for releases.
+# Required: pass BASE_IMAGE, VLLM_HCU_REF, and VLLM_OMNI_VERSION_OVERRIDE.
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
 ARG VLLM_HCU_REPOSITORY=https://github.com/HYGON-AI/vllm-plugin-das.git
 # Required: --build-arg VLLM_HCU_REF=...
 ARG VLLM_HCU_REF
+ARG VLLM_OMNI_VERSION_OVERRIDE
 ARG COMMON_WORKDIR=/app
 WORKDIR ${COMMON_WORKDIR}
 
 # Select the ROCm-compatible dependency set used by Hygon DTK.
 ENV VLLM_OMNI_TARGET_DEVICE=rocm
+ENV VLLM_OMNI_VERSION_OVERRIDE=${VLLM_OMNI_VERSION_OVERRIDE}
 ENV LD_LIBRARY_PATH=/opt/dtk/.hyhal/hydm/lib:/opt/dtk/.hyhal/lib:/opt/dtk/.hyhal/rocm_smi/lib:${LD_LIBRARY_PATH}
+RUN test -n "${VLLM_OMNI_VERSION_OVERRIDE}"
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends espeak-ng git jq && \
