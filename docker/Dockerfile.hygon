@@ -1,0 +1,39 @@
+# Build from the vllm-omni repository root:
+# docker build --network host \
+#     -f docker/Dockerfile.hygon \
+#     --build-arg BASE_IMAGE="$IMAGE" \
+#     --build-arg VLLM_HCU_REF="v0.28.1-dev" \
+#     -t vllm-omni:0.29.0rc1-hygon .
+#
+# Required: --build-arg BASE_IMAGE=...; use a fixed tag or digest for releases.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+ARG VLLM_HCU_REPOSITORY=https://github.com/HYGON-AI/vllm-plugin-das.git
+# Required: --build-arg VLLM_HCU_REF=...
+ARG VLLM_HCU_REF
+ARG COMMON_WORKDIR=/app
+WORKDIR ${COMMON_WORKDIR}
+
+# Select the ROCm-compatible dependency set used by Hygon DTK.
+ENV VLLM_OMNI_TARGET_DEVICE=rocm
+ENV LD_LIBRARY_PATH=/opt/dtk/.hyhal/hydm/lib:/opt/dtk/.hyhal/lib:/opt/dtk/.hyhal/rocm_smi/lib:${LD_LIBRARY_PATH}
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends espeak-ng git jq && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install the latest Hygon vLLM backend commit from the selected branch.
+RUN git clone --depth 1 --branch ${VLLM_HCU_REF} ${VLLM_HCU_REPOSITORY} /tmp/vllm-hcu && \
+    ROCM_PATH=/opt/dtk python3 -m pip install --no-cache-dir --no-build-isolation --no-deps \
+        --force-reinstall /tmp/vllm-hcu && \
+    rm -rf /tmp/vllm-hcu
+
+COPY . ${COMMON_WORKDIR}/vllm-omni
+RUN cd ${COMMON_WORKDIR}/vllm-omni && \
+    python3 -m pip install --no-cache-dir --no-build-isolation .
+
+RUN ln -sf /usr/bin/python3 /usr/bin/python
+
+ENTRYPOINT []
