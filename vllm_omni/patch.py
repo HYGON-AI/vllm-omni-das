@@ -579,3 +579,19 @@ except Exception:  # noqa: BLE001
 
 if _patch_cumem:
     _patch_cumem_free_callback_cuda()
+
+def _patch_hcu_empty_model_config() -> None:
+    try:
+        from vllm_hcu.models.hy_v4 import dcp_config
+    except ImportError:
+        return
+
+    original = dcp_config.validate_hy4_dcp_config
+
+    def _validate(vllm_config):
+        if getattr(vllm_config, "model_config", None) is None:
+            return False
+        return original(vllm_config)
+
+    dcp_config.validate_hy4_dcp_config = _validate
+_patch_hcu_empty_model_config()
