@@ -8,7 +8,11 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Self, cast
+from typing import Any, cast
+try:
+    from typing import Self
+except ImportError:
+    from typing_extensions import Self
 
 import torch
 import torch.nn as nn

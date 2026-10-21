@@ -19,7 +19,12 @@ import functools
 import math
 from collections.abc import Callable
 from contextlib import contextmanager
-from typing import Any, Concatenate
+try:
+    from typing_extensions import Concatenate
+except ImportError:
+    from typing import Concatenate
+
+from typing import Any
 
 import torch
 from omegaconf import DictConfig
