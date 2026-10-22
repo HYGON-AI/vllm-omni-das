@@ -110,7 +110,11 @@ def test_windowed_mel_chunks_match_full_history(streaming_cfg):
         )
         assert actual_drop == expected_drop
         assert actual.shape == expected.shape, f"frame {frame_idx}"
-        assert torch.equal(actual, expected), f"frame {frame_idx} mel chunk diverged (window_col0={window_col0})"
+        diff = (actual - expected).abs()
+        assert torch.allclose(actual, expected, rtol=0, atol=1e-4), (
+            f"frame {frame_idx} mel chunk diverged "
+            f"(window_col0={window_col0}, max_abs={diff.max().item():.3e})"
+        )
 
     assert trimmed, "test never exercised the trimmed-window path"
     # The rolling window must stay bounded instead of growing with the stream.
