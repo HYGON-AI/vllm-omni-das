@@ -81,6 +81,7 @@ class _DiffusionVllmModelConfig:
     logits_processors: tuple[str, ...] = ()
     use_mla: bool = False
     is_moe: bool = False
+    is_hybrid: bool = False
     # Native vLLM attention layers/builders read these fields directly.  The
     # diffusion model does not have a full vLLM ModelConfig, so keep the
     # narrow compatibility surface here instead of manufacturing a second
