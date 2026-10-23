@@ -73,6 +73,11 @@ if current_omni_platform.is_rocm():
             flash_attn_varlen_func = _fa_varlen
     except (ImportError, ModuleNotFoundError):
         pass
+    if flash_attn_func is None:
+        try:
+            from flash_attn import flash_attn_func, flash_attn_varlen_func
+        except (ImportError, ModuleNotFoundError):
+            pass
 elif current_omni_platform.is_xpu():
     try:
         from vllm._xpu_ops import xpu_ops  # noqa: F401
