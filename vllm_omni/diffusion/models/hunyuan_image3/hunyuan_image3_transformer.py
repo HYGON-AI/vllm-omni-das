@@ -3207,6 +3207,8 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
             self._split_model_kwargs_for_cfg_parallel(model_kwargs, batch_size, cfg_rank)
         else:
             # For CFG distilled models, cfg_factor is always 1 (CFG embedded in model)
+            if not hasattr(self.model.config, "cfg_distilled"):
+                self.model.config.cfg_distilled = False
             if self.model.config.cfg_distilled:
                 cfg_factor = 1
             else:
