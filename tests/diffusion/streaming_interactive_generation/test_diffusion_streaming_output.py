@@ -471,7 +471,8 @@ class TestPipelineStreamingOutputToEntrypoint:
     ) -> None:
         if omni.final_output_task is not None:
             omni.final_output_task.cancel()
-            await asyncio.gather(omni.final_output_task, return_exceptions=True)
+            if not omni.final_output_task.get_loop().is_closed():
+                await asyncio.gather(omni.final_output_task, return_exceptions=True)
         inline_client.shutdown()
         fixture.request_sync_q.put_nowait(ShutdownRequestMessage())
         await asyncio.to_thread(fixture.thread.join, 5)
