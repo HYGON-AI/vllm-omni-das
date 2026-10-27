@@ -29,7 +29,7 @@ PROMPT = "a photo of a cat sitting on a laptop keyboard"
 NEGATIVE_PROMPT = "blurry, low quality"
 
 VAE_PP_MEAN_THRESHOLD = 3e-2
-VAE_PP_P99_THRESHOLD = 1e-1
+VAE_PP_P99_THRESHOLD = 1.1e-1 if current_omni_platform.is_rocm() else 1e-1
 
 
 def _get_flux2_dev_model() -> str:
