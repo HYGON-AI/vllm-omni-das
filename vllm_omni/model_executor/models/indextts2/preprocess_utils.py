@@ -199,8 +199,6 @@ def load_campplus(model_path: str, device: torch.device):
         if ckpt_path is not None:
             break
     if ckpt_path is None:
-        if os.path.isdir(model_path):
-            raise FileNotFoundError(f"IndexTTS CAMPPlus checkpoint is missing from local bundle {model_path!r}")
         from vllm_omni.transformers_utils.repo_utils import hf_api
 
         ckpt_path = hf_api().hf_hub_download("funasr/campplus", filename="campplus_cn_common.bin")
