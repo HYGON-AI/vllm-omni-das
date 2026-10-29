@@ -74,6 +74,6 @@ def test_invalid_audio_format_rejected(omni_server: OmniServerParams, openai_cli
             },
         },
         err_code=400,
-        err_message="Invalid or unsupported audio file",
+        err_message="Invalid or corrupted audio data",
     )
     assert not responses[0].success
