@@ -119,6 +119,10 @@ platforms:
   # graph-capture failures.
   rocm:
     stages:
+      - stage_id: 0
+        attention_backend: FLASH_ATTN_CLASSIC
+      - stage_id: 1
+        attention_backend: FLASH_ATTN_CLASSIC
       - stage_id: 2
         enforce_eager: true
 
