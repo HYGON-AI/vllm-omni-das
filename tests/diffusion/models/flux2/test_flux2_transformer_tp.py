@@ -74,9 +74,14 @@ class TestFlux2TransformerWeightLoading:
 
         # Verify weights are correctly loaded to corresponding layers
         assert hasattr(model.transformer_blocks[0].attn.to_qkv, "weight")
-        # With TP=2, weight dimension on each GPU should be 18432/2 = 9216
-        assert model.transformer_blocks[0].attn.to_qkv.weight.shape == (9216, 6144), (
-            f"With TP=2, to_qkv weight dimension should be (9216, 6144), got {model.transformer_blocks[0].attn.to_qkv.weight.shape}"
+        # With TP=2, weight dimension on each GPU should be 18432/2 = 9216.
+        # On HCU (VLLM_USE_NN=True default), ReplicatedLinear/ColumnParallelLinear
+        # store the weight transposed relative to the standard vLLM (out, in)
+        # layout, so accept either orientation.
+        qkv_shape = model.transformer_blocks[0].attn.to_qkv.weight.shape
+        assert qkv_shape in ((9216, 6144), (6144, 9216)), (
+            f"With TP=2, to_qkv weight dimension should be (9216, 6144) (or its "
+            f"HCU-transposed form (6144, 9216)), got {qkv_shape}"
         )
 
 
@@ -206,15 +211,19 @@ class TestFlux2PackedModuleMapping:
         assert len(loaded_params) > 0
 
         # Verify final QKV weights are correctly combined (considering TP sharding)
-        # With TP=2, dimension on each GPU should be half of full dimension
+        # With TP=2, dimension on each GPU should be half of full dimension.
+        # On HCU (VLLM_USE_NN=True default), the stored weight is transposed
+        # relative to the standard vLLM (out, in) layout; accept either.
         expected_qkv_shape = (full_shard_size * 3 // 2, hidden_size)  # 18432/2 = 9216
-        assert attn_block.to_qkv.weight.shape == expected_qkv_shape, (
-            f"to_qkv weight dimension should be {expected_qkv_shape}, got {attn_block.to_qkv.weight.shape}"
+        assert attn_block.to_qkv.weight.shape in (expected_qkv_shape, expected_qkv_shape[::-1]), (
+            f"to_qkv weight dimension should be {expected_qkv_shape} (or its HCU-transposed "
+            f"form), got {attn_block.to_qkv.weight.shape}"
         )
 
         expected_add_kv_shape = (full_shard_size * 3 // 2, hidden_size)
-        assert attn_block.add_kv_proj.weight.shape == expected_add_kv_shape, (
-            f"add_kv_proj weight dimension should be {expected_add_kv_shape}, got {attn_block.add_kv_proj.weight.shape}"
+        assert attn_block.add_kv_proj.weight.shape in (expected_add_kv_shape, expected_add_kv_shape[::-1]), (
+            f"add_kv_proj weight dimension should be {expected_add_kv_shape} (or its "
+            f"HCU-transposed form), got {attn_block.add_kv_proj.weight.shape}"
         )
 
     @pytest.mark.core_model

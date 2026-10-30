@@ -152,7 +152,12 @@ class TestT5EncoderModelWeightLoading:
         assert len(loaded) > 0
         attn = model.encoder.block[0].layer[0].SelfAttention
         expected_qkv_dim = 3 * (config.num_heads // 2) * config.d_kv
-        assert attn.qkv_proj.weight.shape == (expected_qkv_dim, config.d_model)
+        # On HCU (VLLM_USE_NN=True default), the stored weight is transposed
+        # relative to the standard vLLM (out, in) layout; accept either.
+        assert attn.qkv_proj.weight.shape in (
+            (expected_qkv_dim, config.d_model),
+            (config.d_model, expected_qkv_dim),
+        )
 
 
 class TestTPConstraints:
