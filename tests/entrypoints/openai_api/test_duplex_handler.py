@@ -7175,6 +7175,14 @@ async def test_failed_native_append_prevents_queued_append_from_running():
 
     handler_task = asyncio.create_task(handler.handle_session(ws))
     await asyncio.wait_for(engine.first_started.wait(), timeout=1)
+    tasks = handler._session_tasks["sid-append-chain-failure"]
+    queued = False
+    for _ in range(50):
+        if len(tasks.native_append_tasks) >= 2:
+            queued = True
+            break
+        await asyncio.sleep(0.01)
+    assert queued, "second append was not queued behind the first"
     engine.release_first.set()
     await asyncio.sleep(0.1)
     ws.put({"type": "session.close"})
