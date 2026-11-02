@@ -154,8 +154,19 @@ def test_adalayernorm_uses_replicated_linear():
 
 
 def _copy_weights(src_linear, dst_replicated_linear):
-    """Copy weights from nn.Linear to ReplicatedLinear for comparison."""
-    dst_replicated_linear.weight.data.copy_(src_linear.weight.data)
+    """Copy weights from nn.Linear to ReplicatedLinear for comparison.
+
+    On ROCm/HCU, ReplicatedLinear's quant/custom-op path can store the
+    weight transposed relative to plain nn.Linear; handle both layouts.
+    """
+    src_w = src_linear.weight.data
+    dst_w = dst_replicated_linear.weight.data
+    if dst_w.shape == src_w.shape:
+        dst_w.copy_(src_w)
+    elif dst_w.shape == src_w.shape[::-1]:
+        dst_w.copy_(src_w.t())
+    else:
+        raise RuntimeError(f"Incompatible weight shapes: src {tuple(src_w.shape)}, dst {tuple(dst_w.shape)}")
     if src_linear.bias is not None and dst_replicated_linear.bias is not None:
         dst_replicated_linear.bias.data.copy_(src_linear.bias.data)
 

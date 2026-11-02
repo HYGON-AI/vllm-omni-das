@@ -231,9 +231,11 @@ class TestWeightLoading:
         assert any("gate_up_proj" in p for p in loaded)
 
         mlp = model.language_model.model.layers[0].mlp
-        # TP=2: each shard is intermediate_size/2, two merged
+        # TP=2: each shard is intermediate_size/2, two merged.
+        # On HCU (VLLM_USE_NN=True default), the stored weight is transposed
+        # relative to the standard vLLM (out, in) layout; accept either.
         expected_dim = 2 * (intermediate_size // 2)
-        assert mlp.gate_up_proj.weight.shape == (expected_dim, hidden_size)
+        assert mlp.gate_up_proj.weight.shape in ((expected_dim, hidden_size), (hidden_size, expected_dim))
 
     def test_skips_vision_but_loads_lm_head(self):
         config = _make_config(num_hidden_layers=1)

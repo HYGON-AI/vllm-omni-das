@@ -18,7 +18,9 @@ Shared by Qwen3-Omni and Qwen3-TTS talker models.
 from __future__ import annotations
 
 import dataclasses
+import os
 from collections.abc import Iterable, Sequence
+from types import ModuleType
 
 import torch
 import torch.nn as nn
@@ -31,6 +33,11 @@ from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm_omni.diffusion.layers.custom_op import CustomOp
 from vllm_omni.platforms import current_omni_platform
 
+if os.getenv("QWEN3_TTS_USE_HIP_TOPK_SAMPLER") == "1":
+    from vllm_omni.model_executor.models.qwen3_tts.hip_topk_sampler import get_hip_topk_sampler
+else:
+    get_hip_topk_sampler = None
+
 logger = init_logger(__name__)
 
 _GeneratorLike = torch.Generator | Sequence[torch.Generator | None] | None
@@ -38,6 +45,25 @@ _UNIFORM_EPS = 1e-20
 
 if current_omni_platform.is_npu():
     import torch_npu
+
+
+_HIP_TOPK_SAMPLER: ModuleType | None = None
+_HIP_TOPK_SAMPLER_IMPORT_ERROR: Exception | None = None
+
+
+def _get_hip_topk_sampler() -> ModuleType:
+    global _HIP_TOPK_SAMPLER, _HIP_TOPK_SAMPLER_IMPORT_ERROR
+    if get_hip_topk_sampler is None:
+        raise RuntimeError("QWEN3_TTS_USE_HIP_TOPK_SAMPLER is not enabled")
+    if _HIP_TOPK_SAMPLER is None:
+        try:
+            _HIP_TOPK_SAMPLER = get_hip_topk_sampler()
+        except Exception as exc:
+            _HIP_TOPK_SAMPLER_IMPORT_ERROR = exc
+            raise RuntimeError(
+                "QWEN3_TTS_USE_HIP_TOPK_SAMPLER=1 but the HIP sampler extension failed to load"
+            ) from exc
+    return _HIP_TOPK_SAMPLER
 
 
 # ===================================================================
@@ -1122,10 +1148,23 @@ class CodePredictorWrapper(nn.Module):
                 # "per_call" mode: temperature-scaled + top-k -> Gumbel-max
                 if use_sampling:
                     scaled = logits * inv_temperature
-                    if top_k > 0:
-                        topk_vals, _ = scaled.topk(top_k, dim=-1)
-                        scaled = scaled.masked_fill(scaled < topk_vals[:, -1:], float("-inf"))
-                    code = self._sample_codes_gumbel(scaled, generator=sample_generator)
+                    if get_hip_topk_sampler is not None and top_k > 0 and top_p == 1.0:
+                        sampler = _get_hip_topk_sampler()
+                        topk_vals, topk_indices = scaled.topk(top_k, dim=-1)
+                        seed = int(torch.cuda.initial_seed() & ((1 << 63) - 1))
+                        offset = int(getattr(self, "_hip_sampler_offset", 0))
+                        self._hip_sampler_offset = offset + bsz * 32
+                        code = sampler.topk_sample(
+                            topk_vals.float().contiguous(),
+                            topk_indices.contiguous(),
+                            seed,
+                            offset,
+                        )
+                    else:
+                        if top_k > 0:
+                            topk_vals, _ = scaled.topk(top_k, dim=-1)
+                            scaled = scaled.masked_fill(scaled < topk_vals[:, -1:], float("-inf"))
+                        code = self._sample_codes_gumbel(scaled, generator=sample_generator)
                 else:
                     code = logits.argmax(dim=-1, keepdim=True)
 

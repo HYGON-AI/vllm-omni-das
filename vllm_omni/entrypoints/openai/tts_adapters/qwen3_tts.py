@@ -366,6 +366,10 @@ class Qwen3TTSAdapter(ARTTSAdapter):
         if request.initial_codec_chunk_frames is not None:
             params["initial_codec_chunk_frames"] = [request.initial_codec_chunk_frames]
 
+        # Let downstream async chunking distinguish low-latency streaming from
+        # blocking E2E generation while sharing one stage YAML profile.
+        params["stream"] = [bool(request.stream)]
+
         if request.non_streaming_mode is not None:
             params["non_streaming_mode"] = [request.non_streaming_mode]
         # Preserve the legacy VoiceDesign fallback when the request omits an

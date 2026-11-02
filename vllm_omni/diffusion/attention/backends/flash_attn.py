@@ -390,6 +390,7 @@ class FlashAttentionImpl(AttentionImpl[AttentionMetadata]):
             HAS_FLASH_ATTN,
             flash_attn_func,
             flash_attn_varlen_func,
+            sparse_attn_with_sla,
         )
 
         if not HAS_FLASH_ATTN:
@@ -455,6 +456,31 @@ class FlashAttentionImpl(AttentionImpl[AttentionMetadata]):
                 value,
                 attention_mask,
             )
+
+        enable_sparse_attn = os.getenv("ENABLE_SPARSE_ATTN", "0").lower()
+
+        if enable_sparse_attn == "1" and sparse_attn_with_sla is not None:
+            topk = float(os.getenv("SPARSE_ATTN_TOPK", "0.2"))
+            feature_map = os.getenv("SPARSE_ATTN_FEATURE_MAP", "softmax")
+            use_bf16 = os.getenv("SPARSE_ATTN_USE_BF16", "true").lower() == "true"
+            use_fp8 = os.getenv("SPARSE_ATTN_USE_FP8", "false").lower() == "true"
+
+            if use_bf16 and use_fp8:
+                logger.warning("Both BF16 and FP8 are enabled. FP8 takes priority, "
+                                "BF16 will be disabled. Set SPARSE_ATTN_USE_BF16=false to suppress this warning.")
+                use_bf16 = False
+
+            out = sparse_attn_with_sla(
+                query,
+                key,
+                value,
+                topk=topk,
+                feature_map=feature_map,
+                use_bf16=use_bf16,
+                use_fp8=use_fp8,
+                return_sparsity=False,
+            )
+            return self._unwrap_flash_output(out)
 
         if flash_attn_func is not None:
             fa_kwargs = {

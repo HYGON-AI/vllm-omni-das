@@ -1,2 +1,3 @@
 -r common.txt
-onnxruntime-rocm>=1.22.2
+# Use the internal DCU wheel or the CPU provider; verify providers at deployment.
+onnxruntime

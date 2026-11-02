@@ -104,6 +104,43 @@ def talker2code2wav_async_chunk(
     chunk_size = int(cfg.get("codec_chunk_frames", 25))
     left_context_size_config = int(cfg.get("codec_left_context_frames", 25))
     configured_initial_chunk_size = int(cfg.get("initial_codec_chunk_frames") or 0)
+    additional_information = getattr(request, "additional_information", None)
+    is_stream_request = True
+    if (
+        additional_information is not None
+        and hasattr(additional_information, "entries")
+        and "stream" in additional_information.entries
+    ):
+        entry = additional_information.entries["stream"]
+        if entry.list_data is not None and len(entry.list_data) == 1:
+            is_stream_request = bool(entry.list_data[0])
+        elif entry.scalar_data is not None:
+            is_stream_request = bool(entry.scalar_data)
+
+    raw_chunk_schedule = cfg.get("codec_chunk_schedule_frames")
+    chunk_schedule: list[int] = []
+    if is_stream_request and raw_chunk_schedule:
+        if isinstance(raw_chunk_schedule, str):
+            raw_values = raw_chunk_schedule.strip().strip("[]").replace(";", ",").split(",")
+        elif isinstance(raw_chunk_schedule, (list, tuple)):
+            raw_values = raw_chunk_schedule
+        else:
+            raw_values = []
+        try:
+            chunk_schedule = [int(v) for v in raw_values if str(v).strip()]
+        except Exception:
+            logger.warning("Invalid codec_chunk_schedule_frames=%r; fallback to codec_chunk_frames.", raw_chunk_schedule)
+            chunk_schedule = []
+        if any(v <= 0 for v in chunk_schedule):
+            logger.warning("Invalid codec_chunk_schedule_frames=%r; fallback to codec_chunk_frames.", raw_chunk_schedule)
+            chunk_schedule = []
+
+    if not is_stream_request:
+        # Blocking E2E requests do not benefit from tiny first chunks. Keep them
+        # on the normal codec window even when the shared YAML is tuned for stream TTFA.
+        configured_initial_chunk_size = 0
+        chunk_schedule = []
+
     ref_code_context_frames = int(cfg.get("ref_code_context_frames") or left_context_size_config)
 
     # Ramp: parse once per transfer_manager (config is static for the adapter's
@@ -125,12 +162,12 @@ def talker2code2wav_async_chunk(
     ) = transfer_manager._adaptive_parsed
 
     # Per-request override takes priority over dynamic IC.
-    fixed_initial_chunk_size = configured_initial_chunk_size > 0
+    fixed_initial_chunk_size = configured_initial_chunk_size > 0 or not is_stream_request
     initial_chunk_size = configured_initial_chunk_size
-    additional_information = getattr(request, "additional_information", None)
 
     if (
-        additional_information is not None
+        is_stream_request
+        and additional_information is not None
         and hasattr(additional_information, "entries")
         and "initial_codec_chunk_frames" in additional_information.entries
     ):
@@ -280,12 +317,33 @@ def talker2code2wav_async_chunk(
                 return None
             context_length = length if finished and length < initial_chunk_size else initial_chunk_size
         else:
+            # The initial chunk is only for TTFA. After that, return to the normal
+            # codec chunk size so Code2Wav is not flooded by repeated tiny windows.
             initial_coverage = initial_chunk_size if use_first_chunk else 0
             adjusted = length - initial_coverage
-            if not finished and adjusted % chunk_size != 0:
-                return None
-            chunk_length = adjusted % chunk_size
-            context_length = chunk_length if chunk_length != 0 else chunk_size
+            if chunk_schedule:
+                prev_boundary = 0
+                context_length = None
+                for scheduled_chunk in chunk_schedule:
+                    next_boundary = prev_boundary + scheduled_chunk
+                    if adjusted <= next_boundary:
+                        if not finished and adjusted != next_boundary:
+                            return None
+                        context_length = scheduled_chunk if adjusted == next_boundary else adjusted - prev_boundary
+                        break
+                    prev_boundary = next_boundary
+
+                if context_length is None:
+                    tail = adjusted - prev_boundary
+                    if not finished and tail % chunk_size != 0:
+                        return None
+                    chunk_length = tail % chunk_size
+                    context_length = chunk_length if chunk_length != 0 else chunk_size
+            else:
+                if not finished and adjusted % chunk_size != 0:
+                    return None
+                chunk_length = adjusted % chunk_size
+                context_length = chunk_length if chunk_length != 0 else chunk_size
 
     if finished and first_chunk:
         context_length = length
