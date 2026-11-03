@@ -104,7 +104,7 @@ class CovoAudioDummyInputsBuilder(BaseDummyInputsBuilder[CovoAudioProcessingInfo
         dummy_mm_data = self.get_dummy_mm_data(seq_len, mm_counts, mm_options)
         dummy_mm_items = self.info.parse_mm_data(dummy_mm_data)
         return ProcessorInputs(
-            prompt=dummy_text,
+            prompt=self.info.get_tokenizer().encode(dummy_text),
             mm_data_items=dummy_mm_items,
         )
 
@@ -186,7 +186,7 @@ class CovoAudioMultiModalProcessor(OmniMultiModalProcessor[CovoAudioProcessingIn
             )
 
         return [
-            PromptReplacement("audio", "<|cAUDIO|>", get_replacement),
+            PromptReplacement(modality="audio", target=[audio_token_id], replacement=get_replacement),
         ]
 
 

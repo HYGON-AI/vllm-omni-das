@@ -805,12 +805,26 @@ class Token2WavDecoder(nn.Module):
 
         self.trainable_module = ["wavegan", "token2latent"]
 
-    def state_dict(self):
-        param_dict = OrderedDict()
+    def state_dict(self, *args, destination=None, prefix="", keep_vars=False, **kwargs):
+        # nn.Module.state_dict() forwards destination/prefix/keep_vars into
+        # every child. The old no-arg override dropped those and crashed
+        # dummy weight init (TypeError: unexpected keyword argument 'destination').
+        if args:
+            if destination is None:
+                destination = args[0]
+            if len(args) > 1:
+                prefix = args[1]
+            if len(args) > 2:
+                keep_vars = args[2]
+        if destination is None:
+            destination = OrderedDict()
         for name in self.trainable_module:
-            state = self.get_submodule(name).state_dict(prefix=f"{name}.")
-            param_dict.update(state)
-        return param_dict
+            self.get_submodule(name).state_dict(
+                destination=destination,
+                prefix=f"{prefix}{name}.",
+                keep_vars=keep_vars,
+            )
+        return destination
 
     def load_state_dict(self, param_dict):
         for name in self.trainable_module:
