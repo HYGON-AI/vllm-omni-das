@@ -447,7 +447,8 @@ class FlashAttentionImpl(AttentionImpl[AttentionMetadata]):
                 max_seqlen_q=extra["max_seqlen_q"],
                 max_seqlen_k=extra["max_seqlen_k"],
             )
-
+        if attention_mask is not None:
+            attention_mask = attention_mask.to(dtype=torch.bool)
         if attention_mask is not None and torch.any(~attention_mask):
             self._warn_fa_deterministic_non_dense("masked-varlen")
             return self._forward_varlen_masked(
