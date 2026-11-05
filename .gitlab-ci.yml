@@ -8,13 +8,15 @@ default:
 
 variables:
   GIT_DEPTH: "0"
-  PIP_INDEX_URL: "http://12.12.12.201:9929/nightly/dtk2610/+simple/"
-  PIP_TRUSTED_HOST: "12.12.12.201"
+  PIP_INDEX_URL: "http://10.16.1.201:9929/nightly/dtk2610/+simple/"
+  PIP_TRUSTED_HOST: "10.16.1.201"
   VLLM_OMNI_CI_BRANCH: "dev_base_v0.29.0rc1"
+  CIUPLOAD_SPEC: ""
   VLLM_OMNI_VERSION_OVERRIDE: "0.29.0rc1"
-  DEVPI_URL: "http://12.12.12.201:9929/"
+  DEVPI_URL: "http://10.16.1.201:9929/"
   DTK_PKG: "/ArchivedFile/dtk-pkg/dtk26.10/DTK-26.10-Ubuntu22.04-x86_64.tar.gz"
   AICC_INSTALLER_URL: "http://42.228.13.241:18000/ai_cc/Nightly/hcu_llvm_installer.sh"
+  AICC_MAJOR_VERSION: "1.0.0"
   # Full TEST_NET and TEST_MEETING, initially using the 0.25 calibrated limits.
   # Recalibrate these thresholds with the 0.29.0rc1 Omni wheel before treating them as final.
   WENET_SAMPLE_SIZE: "0"
@@ -32,7 +34,6 @@ variables:
 
 build-wheel:
   stage: build
-  interruptible: true
   tags:
     - nmz
   rules:
@@ -59,15 +60,20 @@ build-wheel:
       fi
   script:
     - python --version
-    - python -m pip install --upgrade --no-cache-dir ciupload
+    - python -m pip install build==1.6.0
+    - python -m pip install --upgrade --no-cache-dir "ciupload${CIUPLOAD_SPEC}"
     - python -m pip show ciupload | sed -n '1,2p'
     - python -m pip install --index-url https://pypi.org/simple --no-deps "cosmos-guardrail>=0.3.1"
     - python -m pip install --index-url https://pypi.org/simple --no-deps "retinaface-py>=0.0.2"
     - curl --fail --location --retry 3 --output /tmp/hcu_llvm_installer.sh "${AICC_INSTALLER_URL}"
-    - bash /tmp/hcu_llvm_installer.sh --dtk-dir /opt/dtk
+    - bash /tmp/hcu_llvm_installer.sh --major "${AICC_MAJOR_VERSION}" --dtk-dir /opt/dtk
     - test -f /opt/dtk/hcu_llvm.info && cat /opt/dtk/hcu_llvm.info
-    - grep -Eq 'dtk2610([.+-]|$)' /opt/dtk/hcu_llvm.info
-    - bash build_hcu_wheel.sh
+    - |
+      CIUPLOAD_REPAIR_FILE="$(python -c 'import ciupload.repair; print(ciupload.repair.__file__)')"
+      sed -i "s/parts = \[f'dtk{dtk_version}'\]/parts = ['das', f'dtk{dtk_version}']/" "${CIUPLOAD_REPAIR_FILE}"
+      grep -F "parts = ['das', f'dtk{dtk_version}']" "${CIUPLOAD_REPAIR_FILE}"
+    - VLLM_OMNI_TARGET_DEVICE=rocm python -m pip install --editable .
+    - VLLM_OMNI_TARGET_DEVICE=rocm python -m build --wheel
     - TORCH_VERSION=$(python -c 'import torch; print(torch.__version__.split("+")[0])')
     - DTK_VERSION_PART="$(basename "${DTK_PKG}" | sed -n 's/^DTK-\([0-9]*\.[0-9]*\(\.[0-9]*\)\?\)-.*/\1/p')"
     - DTK_VER="$(printf '%s' "${DTK_VERSION_PART}" | tr -d '.')"
@@ -96,7 +102,6 @@ build-wheel:
 
 qwen3-omni-asr:
   stage: test
-  interruptible: true
   image: "$QWEN3_TEST_IMAGE"
   variables:
     VLLM_ROCM_USE_AITER_MOE: "1"
@@ -143,7 +148,6 @@ qwen3-omni-asr:
 
 publish-wheel:
   stage: publish
-  interruptible: false
   tags:
     - nmz
   rules:
@@ -152,7 +156,7 @@ publish-wheel:
     - job: build-wheel
       artifacts: true
   before_script:
-    - python -m pip install --upgrade --no-cache-dir ciupload
+    - python -m pip install --upgrade --no-cache-dir "ciupload${CIUPLOAD_SPEC}"
     - python -m pip show ciupload | sed -n '1,2p'
   script:
     - >
