@@ -75,6 +75,11 @@ stages:
     max_num_batched_tokens: 8192
     max_model_len: 8192
     devices: "0"
+    # The decoder config names its dims hidden_dim/heads, so vLLM derives
+    # head_size=0 when probing the attention backend for this attention-free
+    # stage; HCU TRITON_ATTN rejects that. hidden_dim 2048 / heads 32 = 64.
+    hf_overrides:
+      head_dim: 64
     input_connectors:
       from_stage_0: connector_of_shared_memory
     default_sampling_params:
