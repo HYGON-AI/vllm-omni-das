@@ -24,6 +24,8 @@ stages:
     max_model_len: 4096
     devices: "0"
     skip_mm_profiling: true
+    hf_overrides:
+      head_dim: 64
     default_sampling_params:
       temperature: 1.0
       top_p: 1.0
