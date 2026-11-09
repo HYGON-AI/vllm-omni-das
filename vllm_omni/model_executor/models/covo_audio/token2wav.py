@@ -3,7 +3,7 @@
 # Pipeline: Token -> Latent (flow matching) -> Waveform (BigVGAN)
 
 import math
-from collections import OrderedDict, namedtuple
+from collections import namedtuple
 
 import numpy as np
 import torch
@@ -802,39 +802,6 @@ class Token2WavDecoder(nn.Module):
 
         self.upsample_factor = self.token2latent.config.get("upsample_factor", 1)
         self.wav_input_sr = config.get("wav_input_sr", 24000)
-
-        self.trainable_module = ["wavegan", "token2latent"]
-
-    def state_dict(self, *args, destination=None, prefix="", keep_vars=False, **kwargs):
-        # nn.Module.state_dict() forwards destination/prefix/keep_vars into
-        # every child. The old no-arg override dropped those and crashed
-        # dummy weight init (TypeError: unexpected keyword argument 'destination').
-        if args:
-            if destination is None:
-                destination = args[0]
-            if len(args) > 1:
-                prefix = args[1]
-            if len(args) > 2:
-                keep_vars = args[2]
-        if destination is None:
-            destination = OrderedDict()
-        for name in self.trainable_module:
-            self.get_submodule(name).state_dict(
-                destination=destination,
-                prefix=f"{prefix}{name}.",
-                keep_vars=keep_vars,
-            )
-        return destination
-
-    def load_state_dict(self, param_dict):
-        for name in self.trainable_module:
-            module_state = OrderedDict()
-            name_len = len(name)
-            for k, v in param_dict.items():
-                if k.startswith(f"{name}."):
-                    new_k = k[name_len + 1 :]
-                    module_state[new_k] = v
-            self.get_submodule(name).load_state_dict(module_state, strict=False)
 
     @torch.no_grad()
     def preprocess_infer_data(self, data):
