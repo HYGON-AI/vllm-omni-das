@@ -371,7 +371,7 @@ class DiTAttention(nn.Module):
             out = out.permute(0, 2, 1, 3)  # [B, T, H, D]
         else:
             out = self.attn(query, key, value, attn_metadata=None)
-        out = out.view(batch_size, seq_len, self.inner_dim)
+        out = out.reshape(batch_size, seq_len, self.inner_dim)
         out = out.to(query.dtype)
         out = self.to_out(out)
 
