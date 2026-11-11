@@ -104,6 +104,9 @@ class MingVisionEncoder(nn.Module):
             along the feature dim: [seq_len, hidden_size * (1 + num_deepstack)].
             Otherwise returns [seq_len, hidden_size].
         """
+        # TODO(remove after vllm>=0.30): HCU vllm 0.28.1rc1.dev491 含 vllm#55202 但缺 vllm#56888，
+        # async_tensor_h2d 对 GPU tensor 调 pin_memory() 会报 "cannot pin torch.cuda.IntTensor"。
+        grid_thw = torch.as_tensor(grid_thw).cpu()
         return self.encoder(pixel_values, grid_thw=grid_thw)
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
