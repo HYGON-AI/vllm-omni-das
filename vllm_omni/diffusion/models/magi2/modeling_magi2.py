@@ -25,6 +25,7 @@ from vllm_omni.diffusion.attention.backends.abstract import AttentionMetadata
 from vllm_omni.diffusion.attention.layer import Attention
 from vllm_omni.diffusion.utils.torch_utils import add_stored_gemm_outputs
 
+from . import parallel as magi2_parallel
 from .attention import Magi2PackedAttentionKernel, VarlenHandler
 from .common_layers import (
     ElementWiseFourierEmbed,
@@ -631,7 +632,22 @@ class Magi2TransformerLayer(nn.Module):
         streams, mlp_logits, normalized, routed = self._moe_input(
             streams, attention, gates, attention_logits, modality_dispatcher
         )
-        routed = self.mlp.moe_mlp(routed)
+        moe = self.mlp.moe_mlp
+        ep_group = moe.ep_group
+        sp_group = magi2_parallel.get_magi2_ulysses_group()
+        # The SP-only MoE head group uses the same request-scoped token split.
+        # Reusing it avoids a tiny synchronous H2D, all-gather and scalar reads
+        # in every MoE layer. Different groups retain runtime size discovery.
+        sequence_split_sizes = (
+            cp_split_sizes
+            if isinstance(cp_split_sizes, list)
+            and not ep_group.replicated_sequence
+            and ep_group.group is sp_group.group
+            and ep_group.world_size == sp_group.world_size
+            and ep_group.rank == sp_group.rank
+            else None
+        )
+        routed = moe(routed, sequence_split_sizes=sequence_split_sizes)
         return self._moe_output(streams, mlp_logits, normalized, routed, modality_dispatcher)
 
 

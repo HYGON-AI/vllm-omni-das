@@ -302,6 +302,13 @@ Related cross-model and runtime features are documented separately:
 - [Execution Modes and Streaming](diffusion/execution_modes.md) covers the
   diffusion runtime, including batching, step execution, and streaming output.
 
+### MAGI-2 expert-parallel token split reuse
+
+In SP-only layouts, MoE layers reuse the current request's known CP token
+splits when the EP and CP process groups, ranks and sizes match, avoiding
+repeated size all-gathers and scalar reads. Other group layouts keep runtime
+discovery.
+
 ### MAGI-2 auxiliary component staging
 
 MAGI-2 stages its text encoder and codecs independently from DiT layerwise
