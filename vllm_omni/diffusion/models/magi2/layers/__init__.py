@@ -16,6 +16,8 @@ from .native import (
 
 if current_omni_platform.is_cuda():
     from .cuda import Magi2MultiHeadMoE, varlen_attention_with_sink
+elif current_omni_platform.is_rocm():
+    from .rocm import Magi2MultiHeadMoE
 elif current_omni_platform.is_musa():
     from .musa import Magi2MultiHeadMoE, MHCHandler, varlen_attention_with_sink
 elif current_omni_platform.is_npu():

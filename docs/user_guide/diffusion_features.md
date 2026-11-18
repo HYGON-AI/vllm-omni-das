@@ -302,6 +302,27 @@ Related cross-model and runtime features are documented separately:
 - [Execution Modes and Streaming](diffusion/execution_modes.md) covers the
   diffusion runtime, including batching, step execution, and streaming output.
 
+### MAGI-2 ROCm expert execution
+
+On ROCm, MAGI-2 uses the shared Triton gather/expert/scatter kernel for
+BF16 experts with head dimensions divisible by 64 and intermediate dimensions
+divisible by 32. Routing and checkpoint weight storage retain the native path,
+including rank-local DLO mmap weights. The kernel reads the live gate, up, and
+down tensors without a persistent packed-weight copy.
+
+The ROCm specialization preserves the native BF16 rounding points after the
+gate/up projections, after the down projection, and for routing weights.
+Floating-point reduction order can still differ. `MAGI2_DETERMINISTIC=1` selects
+the existing staged scatter path. CPU, unsupported dtypes/dimensions, and calls
+inside graph compilation retain the pure-Torch reference path. Regional
+`torch.compile` continues to cover the transformer regions independently of
+this fused expert implementation.
+
+The ROCm MAGI-2 route-layout builder uses stable narrow-key sorting and CSR
+boundary searches instead of `bincount`, avoiding its host size-discovery
+synchronization. Routing probabilities, selected experts and stable route order
+are preserved.
+
 ### MAGI-2 expert-parallel token split reuse
 
 In SP-only layouts, MoE layers reuse the current request's known CP token
