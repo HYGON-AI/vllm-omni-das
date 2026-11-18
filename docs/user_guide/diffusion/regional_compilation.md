@@ -65,3 +65,17 @@ attention and feed-forward work on those rows.
 
 Use `--enforce-eager` to disable the model runner's generic compile setup.
 Pipelines that compile internally define their own eager-mode behavior.
+
+## MAGI-2 native compilation diagnostics
+
+MAGI-2 uses its own regional compile implementation through the ordinary
+`vllm serve ... --omni` path. Keep eager enforcement disabled to compile;
+`--enforce-eager` retains eager execution. The native setup log reports
+fullgraph, dynamic-shape and precision-cast settings. It confirms configuration,
+not completion: graph compilation occurs lazily on first execution.
+
+For optional diagnostics, use PyTorch's `TORCH_LOGS=recompiles,graph_breaks`
+or `TORCH_LOGS=graph_code` to inspect generated graphs. Compilation errors
+propagate through the normal model setup/forward path. No external wrapper or
+per-request Dynamo-counter file writer is required. Model regression tests
+check actual graph creation and reuse separately from configuration logging.

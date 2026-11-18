@@ -727,6 +727,12 @@ class Magi2Pipeline(
             dynamic=self.od_config.diffusion_compile_dynamic,
             options={"emulate_precision_casts": True},
         )
+        logger.info(
+            "MAGI-2 regional torch.compile configured: fullgraph=True, dynamic=%s, "
+            "emulate_precision_casts=True. Graph compilation is lazy on first use; "
+            "use TORCH_LOGS for execution diagnostics.",
+            self.od_config.diffusion_compile_dynamic,
+        )
 
     def load_weights(
         self,
