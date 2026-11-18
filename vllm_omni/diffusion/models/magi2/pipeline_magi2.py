@@ -521,6 +521,7 @@ class Magi2Pipeline(
         "audio_decoder",
     ]
     _offload_plan: ClassVar[OffloadPlan] = OffloadPlan(
+        resident_dit_paths=frozenset({"transformer"}),
         on_demand_component_paths=frozenset(
             {
                 "text_encoder",
@@ -1006,10 +1007,27 @@ class Magi2Pipeline(
             ref_image_feat_len=ref_image_feat_len,
             ref_image_special_token_embedding=special,
         )
-        latent, audio_latent = self.sampler.sample(sampler_input)
+        # Load only after conditioning has released the text encoder. Keep the
+        # leading blocks on device for every sampler step, then release them
+        # before the video/audio decoders need their memory.
+        with self._resident_dit_layers_on_device():
+            latent, audio_latent = self.sampler.sample(sampler_input)
         video = self._decode_video(latent)
         audio = self._decode_audio(audio_latent)
         return video, audio
+
+    @contextmanager
+    def _resident_dit_layers_on_device(self):
+        controller = getattr(self, "_dlo_residency_controller", None)
+        try:
+            if controller is not None:
+                with torch.profiler.record_function("MAGI2/resident_load"):
+                    controller.load_resident_layers()
+            yield
+        finally:
+            if controller is not None:
+                with torch.profiler.record_function("MAGI2/resident_offload"):
+                    controller.offload_resident_layers()
 
     @torch.inference_mode()
     def forward(self, req: DiffusionRequestBatch) -> DiffusionOutput:
