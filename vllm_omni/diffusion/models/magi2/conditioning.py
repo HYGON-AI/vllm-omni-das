@@ -20,6 +20,8 @@ import torch.nn as nn
 from tokenizers import Regex, pre_tokenizers
 from transformers import AutoTokenizer
 
+from .qwen35_conv import configure_qwen35_causal_conv
+
 
 def _strip_empty(obj: Any) -> Any:
     if isinstance(obj, dict):
@@ -250,6 +252,7 @@ class Magi2Qwen35TextEncoder(nn.Module):
             torch_dtype=dtype,
             local_files_only=local_files_only,
         )
+        configure_qwen35_causal_conv(self.text_model)
         self.text_model.eval().requires_grad_(False)
 
     def _tokenize(self, prompt: str, *, offsets: bool = False):

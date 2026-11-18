@@ -361,3 +361,15 @@ is excluded because the current DCU wheel has not passed MAGI-2 validation for
 that parameter. Kernel execution failures propagate instead of silently falling
 back. `MAGI2_DETERMINISTIC=1` is forwarded to FA. Compile configuration remains
 independent. Remove legacy launch-time attention overrides when using this path.
+
+### MAGI-2 ROCm Qwen3.5 convolution
+
+MAGI-2 installs instance-local causal-convolution dispatch for its Transformers
+Qwen3.5 text encoder on ROCm. Optimized kernels are tried first. Only a runtime
+error explicitly reporting a missing device kernel image selects the existing
+PyTorch reference, remembered per device for that encoder. Other errors propagate.
+Host inputs use the reference and packed-sequence metadata is rejected there.
+Transformers module globals and unrelated Qwen instances remain unchanged.
+The scoped binding retains the upstream forward body and Accelerate hooks;
+an incompatible upstream injection point fails explicitly. Non-ROCm execution
+retains the original model dispatch. No external launcher is required.
