@@ -10,6 +10,7 @@ import torch
 from ..cuda.fused_moe_kernels import global_sort_routes, triton_mh_moe_forward
 from ..native.mh_moe import Magi2MultiHeadMoE as NativeMagi2MultiHeadMoE
 from ..native.mh_moe import torch_mh_moe_forward
+from .two_stage_moe import MAX_ROUTE_OUTPUT_BYTES, two_stage_mh_moe_forward
 
 
 class Magi2MultiHeadMoE(NativeMagi2MultiHeadMoE):
@@ -25,6 +26,21 @@ class Magi2MultiHeadMoE(NativeMagi2MultiHeadMoE):
             and self.d_expert % 32 == 0
             and not torch.compiler.is_compiling()
         ):
+            deterministic = os.environ.get("MAGI2_DETERMINISTIC", "0") == "1"
+            if (
+                os.environ.get("MAGI2_ROCM_TWO_STAGE_MOE", "0") == "1"
+                and not deterministic
+                and x_heads.shape[0] >= 8192
+                and self.d_head == 256
+                and self.d_expert == 1280
+                and self.top_k <= 8
+                and gather_ids.numel() == x_heads.shape[0] * x_heads.shape[1] * self.top_k
+                and gather_ids.numel() * self.d_head * x_heads.element_size() <= MAX_ROUTE_OUTPUT_BYTES
+            ):
+                return two_stage_mh_moe_forward(
+                    x_heads, gather_ids, sorted_probs, offsets,
+                    self.W_gate, self.W_up, self.W_down,
+                )
             return triton_mh_moe_forward(
                 x_heads,
                 gather_ids,
@@ -33,7 +49,7 @@ class Magi2MultiHeadMoE(NativeMagi2MultiHeadMoE):
                 self.W_gate,
                 self.W_up,
                 self.W_down,
-                deterministic=os.environ.get("MAGI2_DETERMINISTIC", "0") == "1",
+                deterministic=deterministic,
                 preserve_eager_rounding=True,
             )
         return torch_mh_moe_forward(

@@ -102,6 +102,19 @@ No H100, H200, B200, or B300 runtime claim is made here.
 Set `MAGI2_DETERMINISTIC=1` before worker startup when deterministic kernels
 are required. The setting is fixed for the worker lifetime.
 
+The ROCm backend also has an experimental two-stage expert path, enabled with
+`MAGI2_ROCM_TWO_STAGE_MOE=1`. It is disabled by default. The path preserves the
+native BF16 projection/down/probability materialization. Weighted routes are
+reduced in expert order, rounding each addition to BF16 as in the native oracle;
+it applies only to BF16 experts with head dimension 256, intermediate dimension
+1280, and at least 8192 local expert-input tokens. Other shapes, smaller inputs,
+and `MAGI2_DETERMINISTIC=1` retain the existing implementation. Hidden activation
+scratch is bounded to 1 GiB and route output to 512 MiB per worker. Routing
+must provide complete unique top-k routes with k<=8; larger route output falls
+back to the default implementation. This is a ROCm option, not part of the
+L20X measurements below; validate output quality and latency on your workload
+before enabling it. Unset the variable or set it to `0` to restore the default.
+
 Each worker process supports one MAGI-2 pipeline instance. Pipeline startup
 sets process-wide deterministic state, so multi-pipeline tests and deployments
 must use separate worker processes rather than constructing multiple instances
