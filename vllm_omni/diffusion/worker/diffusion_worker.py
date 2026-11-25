@@ -992,7 +992,14 @@ class DiffusionWorker:
                 except Exception:
                     logger.exception("Failed to release fused Ulysses symmetric-memory workspaces")
                 finally:
-                    destroy_distributed_env()
+                    # Drop model-owned references before teardown so a failure below cannot
+                    # leave them reattached to the worker.
+                    self.model_runner = None
+                    self.lora_manager = None
+                    try:
+                        destroy_distributed_env()
+                    except Exception:
+                        logger.exception("Failed to destroy the diffusion distributed environment")
 
 
 class CustomPipelineWorkerExtension:
