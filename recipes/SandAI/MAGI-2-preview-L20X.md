@@ -109,7 +109,7 @@ reduced in expert order, rounding each addition to BF16 as in the native oracle;
 it applies only to BF16 experts with head dimension 256, intermediate dimension
 1280, and at least 8192 local expert-input tokens. Other shapes, smaller inputs,
 and `MAGI2_DETERMINISTIC=1` retain the existing implementation. Hidden activation
-scratch is bounded to 1 GiB and route output to 512 MiB per worker. Routing
+scratch is bounded to 1 GiB and route output to 1 GiB per worker. Routing
 must provide complete unique top-k routes with k<=8; larger route output falls
 back to the default implementation. This is a ROCm option, not part of the
 L20X measurements below; validate output quality and latency on your workload

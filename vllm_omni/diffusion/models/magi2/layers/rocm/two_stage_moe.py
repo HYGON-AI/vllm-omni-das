@@ -7,6 +7,7 @@ Adapted from SandAI MAGI-2's Apache-2.0 two-stage grouped GEMM backend.
 Projection/down/probability materialization and ordered BF16 reduction follow
 vllm-omni's ROCm reference; no change to routing or checkpoint storage.
 """
+
 import math
 
 import torch
@@ -16,19 +17,19 @@ SWIGLU7_ALPHA = tl.constexpr(1.702) if HAS_TRITON else 1.702
 SWIGLU7_LIMIT = tl.constexpr(7.0) if HAS_TRITON else 7.0
 SWIGLU7_BIAS = tl.constexpr(1.0) if HAS_TRITON else 1.0
 _HIDDEN_SCRATCH_BUDGET_BYTES = 1024**3
-MAX_ROUTE_OUTPUT_BYTES = 512 * 1024**2
+MAX_ROUTE_OUTPUT_BYTES = 1024**3
 
 
 @triton.jit
 def _binary_search_expert_id(
     cu_expert_tile_counts_ptr,
     tile_id,
-    NUM_EXPERTS: tl.constexpr,
-    LOG2_NUM_EXPERTS: tl.constexpr,
+    num_experts: tl.constexpr,
+    log2_num_experts: tl.constexpr,
 ):
     lo = 0
-    hi = NUM_EXPERTS
-    for _ in tl.static_range(0, LOG2_NUM_EXPERTS + 1):
+    hi = num_experts
+    for _ in tl.static_range(0, log2_num_experts + 1):
         mid = (lo + hi + 1) // 2
         below = tl.load(cu_expert_tile_counts_ptr + mid) <= tile_id
         lo = tl.where(below, mid, lo)
@@ -43,20 +44,18 @@ def _mh_moe_tile_metadata_kernel(
     tile_expert_ids_ptr,
     tile_token_starts_ptr,
     tile_token_ends_ptr,
-    NUM_EXPERTS: tl.constexpr,
-    LOG2_NUM_EXPERTS: tl.constexpr,
-    BLOCK_T: tl.constexpr,
+    num_experts: tl.constexpr,
+    log2_num_experts: tl.constexpr,
+    block_t: tl.constexpr,
 ):
     tile_id = tl.program_id(0)
-    total_tiles = tl.load(cu_expert_tile_counts_ptr + NUM_EXPERTS)
+    total_tiles = tl.load(cu_expert_tile_counts_ptr + num_experts)
     if tile_id >= total_tiles:
         tl.store(tile_expert_ids_ptr + tile_id, -1)
         return
-    expert_id = _binary_search_expert_id(
-        cu_expert_tile_counts_ptr, tile_id, NUM_EXPERTS, LOG2_NUM_EXPERTS
-    )
+    expert_id = _binary_search_expert_id(cu_expert_tile_counts_ptr, tile_id, num_experts, log2_num_experts)
     tile_in_expert = tile_id - tl.load(cu_expert_tile_counts_ptr + expert_id)
-    token_start = tl.load(expert_offsets_ptr + expert_id) + tile_in_expert * BLOCK_T
+    token_start = tl.load(expert_offsets_ptr + expert_id) + tile_in_expert * block_t
     expert_end = tl.load(expert_offsets_ptr + expert_id + 1)
     tl.store(tile_expert_ids_ptr + tile_id, expert_id)
     tl.store(tile_token_starts_ptr + tile_id, token_start)
@@ -86,13 +85,13 @@ def _mh_moe_stage1_kernel(
     stride_hidden_tile,
     stride_hidden_t,
     stride_hidden_de,
-    D_HEAD: tl.constexpr,
-    D_EXPERT: tl.constexpr,
-    NUM_HEADS: tl.constexpr,
-    NUM_EXPERTS: tl.constexpr,
-    BLOCK_T: tl.constexpr,
-    BLOCK_DE: tl.constexpr,
-    BLOCK_DH: tl.constexpr,
+    d_head: tl.constexpr,
+    d_expert: tl.constexpr,
+    num_heads: tl.constexpr,
+    num_experts: tl.constexpr,
+    block_t: tl.constexpr,
+    block_de: tl.constexpr,
+    block_dh: tl.constexpr,
 ):
     local_tile_id = tl.program_id(0)
     de_block_id = tl.program_id(1)
@@ -102,22 +101,22 @@ def _mh_moe_stage1_kernel(
     if expert_id < 0:
         return
     expert_id_i64 = expert_id.to(tl.int64)
-    head_id = expert_id // (NUM_EXPERTS // NUM_HEADS)
+    head_id = expert_id // (num_experts // num_heads)
     token_start = tl.load(tile_token_starts_ptr + tile_id)
     expert_end = tl.load(tile_token_ends_ptr + tile_id)
 
-    t_offs = tl.arange(0, BLOCK_T)
-    dh_offs = tl.arange(0, BLOCK_DH)
-    de_offs = de_block_id * BLOCK_DE + tl.arange(0, BLOCK_DE)
+    t_offs = tl.arange(0, block_t)
+    dh_offs = tl.arange(0, block_dh)
+    de_offs = de_block_id * block_de + tl.arange(0, block_de)
     sorted_pos = token_start + t_offs
     token_mask = sorted_pos < expert_end
-    de_mask = de_offs < D_EXPERT
+    de_mask = de_offs < d_expert
     gather_ids = tl.load(gather_ids_ptr + sorted_pos, mask=token_mask, other=0).to(tl.int64)
     x_base = gather_ids * stride_x_s + head_id * stride_x_h
 
-    gate_acc = tl.zeros((BLOCK_T, BLOCK_DE), dtype=tl.float32)
-    up_acc = tl.zeros((BLOCK_T, BLOCK_DE), dtype=tl.float32)
-    for dh_start in tl.static_range(0, D_HEAD, BLOCK_DH):
+    gate_acc = tl.zeros((block_t, block_de), dtype=tl.float32)
+    up_acc = tl.zeros((block_t, block_de), dtype=tl.float32)
+    for dh_start in tl.static_range(0, d_head, block_dh):
         current_dh = dh_start + dh_offs
         x = tl.load(
             x_ptr + x_base[:, None] + current_dh[None, :] * stride_x_dh,
@@ -185,15 +184,15 @@ def _mh_moe_stage2_kernel(
     stride_y_s,
     stride_y_h,
     stride_y_dh,
-    D_HEAD: tl.constexpr,
-    D_EXPERT: tl.constexpr,
-    NUM_HEADS: tl.constexpr,
-    NUM_EXPERTS: tl.constexpr,
-    BLOCK_T: tl.constexpr,
-    BLOCK_DH: tl.constexpr,
-    BLOCK_DE: tl.constexpr,
-    SEQUENCE: tl.constexpr,
-    ROUTE_WIDTH: tl.constexpr,
+    d_head: tl.constexpr,
+    d_expert: tl.constexpr,
+    num_heads: tl.constexpr,
+    num_experts: tl.constexpr,
+    block_t: tl.constexpr,
+    block_dh: tl.constexpr,
+    block_de: tl.constexpr,
+    sequence: tl.constexpr,
+    route_width: tl.constexpr,
 ):
     local_tile_id = tl.program_id(0)
     dh_block_id = tl.program_id(1)
@@ -203,28 +202,28 @@ def _mh_moe_stage2_kernel(
     if expert_id < 0:
         return
     expert_id_i64 = expert_id.to(tl.int64)
-    head_id = expert_id // (NUM_EXPERTS // NUM_HEADS)
+    head_id = expert_id // (num_experts // num_heads)
     token_start = tl.load(tile_token_starts_ptr + tile_id)
     expert_end = tl.load(tile_token_ends_ptr + tile_id)
 
-    t_offs = tl.arange(0, BLOCK_T)
-    dh_offs = dh_block_id * BLOCK_DH + tl.arange(0, BLOCK_DH)
-    de_offs = tl.arange(0, BLOCK_DE)
+    t_offs = tl.arange(0, block_t)
+    dh_offs = dh_block_id * block_dh + tl.arange(0, block_dh)
+    de_offs = tl.arange(0, block_de)
     sorted_pos = token_start + t_offs
     token_mask = sorted_pos < expert_end
-    dh_mask = dh_offs < D_HEAD
+    dh_mask = dh_offs < d_head
     gather_ids = tl.load(gather_ids_ptr + sorted_pos, mask=token_mask, other=0).to(tl.int64)
     probs = tl.load(probs_ptr + sorted_pos, mask=token_mask, other=0.0)
 
-    acc = tl.zeros((BLOCK_T, BLOCK_DH), dtype=tl.float32)
-    for de_start in tl.range(0, D_EXPERT, BLOCK_DE):
+    acc = tl.zeros((block_t, block_dh), dtype=tl.float32)
+    for de_start in tl.range(0, d_expert, block_de):
         current_de = de_start + de_offs
         hidden = tl.load(
             hidden_ptr
             + local_tile_id * stride_hidden_tile
             + t_offs[:, None] * stride_hidden_t
             + current_de[None, :] * stride_hidden_de,
-            mask=token_mask[:, None] & (current_de[None, :] < D_EXPERT),
+            mask=token_mask[:, None] & (current_de[None, :] < d_expert),
             other=0.0,
         )
         wd = tl.load(
@@ -232,7 +231,7 @@ def _mh_moe_stage2_kernel(
             + expert_id_i64 * stride_wd_ne
             + current_de[:, None] * stride_wd_de
             + dh_offs[None, :] * stride_wd_dh,
-            mask=(current_de[:, None] < D_EXPERT) & dh_mask[None, :],
+            mask=(current_de[:, None] < d_expert) & dh_mask[None, :],
             other=0.0,
         )
         acc += tl.dot(hidden, wd)
@@ -243,9 +242,9 @@ def _mh_moe_stage2_kernel(
     acc *= probs[:, None]
     # One program owns the complete head. Atomic slot reservation is integer;
     # the subsequent reduction sorts by expert id before BF16 additions.
-    head_token = head_id.to(tl.int64) * SEQUENCE + gather_ids
+    head_token = head_id.to(tl.int64) * sequence + gather_ids
     slot = tl.atomic_add(route_counts_ptr + head_token, 1, mask=token_mask)
-    slot_ptr = head_token * ROUTE_WIDTH + slot
+    slot_ptr = head_token * route_width + slot
     tl.store(route_experts_ptr + slot_ptr, expert_id, mask=token_mask)
     tl.store(route_positions_ptr + slot_ptr, sorted_pos, mask=token_mask)
     tl.store(
@@ -257,26 +256,33 @@ def _mh_moe_stage2_kernel(
 
 @triton.jit
 def _ordered_route_reduce(
-    routed_ptr, route_experts_ptr, route_positions_ptr, output_ptr,
-    stride_y_s, stride_y_h, stride_y_dh,
-    SEQUENCE: tl.constexpr, D_HEAD: tl.constexpr,
-    TOP_K: tl.constexpr, ROUTE_WIDTH: tl.constexpr,
+    routed_ptr,
+    route_experts_ptr,
+    route_positions_ptr,
+    output_ptr,
+    stride_y_s,
+    stride_y_h,
+    stride_y_dh,
+    sequence: tl.constexpr,
+    d_head: tl.constexpr,
+    top_k: tl.constexpr,
+    route_width: tl.constexpr,
 ):
     head_token = tl.program_id(0)
-    slots = tl.arange(0, ROUTE_WIDTH)
-    experts = tl.load(route_experts_ptr + head_token * ROUTE_WIDTH + slots)
-    positions = tl.load(route_positions_ptr + head_token * ROUTE_WIDTH + slots)
-    dh = tl.arange(0, D_HEAD)
-    acc = tl.zeros((D_HEAD,), dtype=tl.float32)
-    for _ in tl.static_range(TOP_K):
+    slots = tl.arange(0, route_width)
+    experts = tl.load(route_experts_ptr + head_token * route_width + slots)
+    positions = tl.load(route_positions_ptr + head_token * route_width + slots)
+    dh = tl.arange(0, d_head)
+    acc = tl.zeros((d_head,), dtype=tl.float32)
+    for _ in tl.static_range(top_k):
         expert = tl.min(experts, 0)
         pos = tl.sum(tl.where(experts == expert, positions, 0), 0).to(tl.int64)
-        value = tl.load(routed_ptr + pos * D_HEAD + dh).to(tl.float32)
+        value = tl.load(routed_ptr + pos * d_head + dh).to(tl.float32)
         # Match native per-expert index_add_, including each BF16 addition.
         acc = (acc + value).to(output_ptr.dtype.element_ty).to(tl.float32)
         experts = tl.where(experts == expert, 2147483647, experts)
-    head = head_token // SEQUENCE
-    token = head_token % SEQUENCE
+    head = head_token // sequence
+    token = head_token % sequence
     tl.store(output_ptr + token.to(tl.int64) * stride_y_s + head * stride_y_h + dh * stride_y_dh, acc)
 
 
@@ -305,20 +311,22 @@ def two_stage_mh_moe_forward(
     block_t, block_de, block_dh = 64, 128, 64
     down_block_de, down_block_dh = 32, 256
     # Bound allocation independently of sequence length, head count or rank count.
-    max_tiles = triton.cdiv(gather_ids.numel(), block_t) + experts
-    chunk_tiles = min(max_tiles, _HIDDEN_SCRATCH_BUDGET_BYTES // (block_t * de * x.element_size()))
     tokens = x.shape[0]
     top_k, remainder = divmod(gather_ids.numel(), tokens * heads)
     if remainder or not 1 <= top_k <= 8:
         raise ValueError("ordered experts require complete unique top-k routes, k<=8")
     route_bytes = gather_ids.numel() * dh * x.element_size()
     if route_bytes > MAX_ROUTE_OUTPUT_BYTES:
-        raise ValueError("ordered route output exceeds 512 MiB budget")
+        raise ValueError("ordered route output exceeds 1 GiB budget")
+    max_tiles = triton.cdiv(gather_ids.numel(), block_t) + experts
+    chunk_tiles = min(max_tiles, _HIDDEN_SCRATCH_BUDGET_BYTES // (block_t * de * x.element_size()))
     counts = expert_offsets.diff()
-    cumulative_tiles = torch.cat((
-        torch.zeros(1, dtype=torch.int32, device=x.device),
-        ((counts + block_t - 1) // block_t).cumsum(0, dtype=torch.int32),
-    ))
+    cumulative_tiles = torch.cat(
+        (
+            torch.zeros(1, dtype=torch.int32, device=x.device),
+            ((counts + block_t - 1) // block_t).cumsum(0, dtype=torch.int32),
+        )
+    )
     hidden = torch.empty((chunk_tiles, block_t, de), device=x.device, dtype=x.dtype)
     output = torch.empty_like(x)
     routed_output = torch.empty((gather_ids.numel(), dh), device=x.device, dtype=x.dtype)
@@ -329,33 +337,91 @@ def two_stage_mh_moe_forward(
     starts = torch.empty_like(tile_experts)
     ends = torch.empty_like(tile_experts)
     _mh_moe_tile_metadata_kernel[(max_tiles,)](
-        expert_offsets, cumulative_tiles, tile_experts, starts, ends,
-        NUM_EXPERTS=experts,
-        LOG2_NUM_EXPERTS=max(1, math.ceil(math.log2(experts + 1))),
-        BLOCK_T=block_t, num_warps=1,
+        expert_offsets,
+        cumulative_tiles,
+        tile_experts,
+        starts,
+        ends,
+        num_experts=experts,
+        log2_num_experts=max(1, math.ceil(math.log2(experts + 1))),
+        block_t=block_t,
+        num_warps=1,
     )
     for tile_base in range(0, max_tiles, chunk_tiles):
         active = min(chunk_tiles, max_tiles - tile_base)
         _mh_moe_stage1_kernel[(active, triton.cdiv(de, block_de))](
-            x, w_gate, w_up, hidden, gather_ids, tile_experts, starts, ends,
-            tile_base, *x.stride(), *w_gate.stride(), *w_up.stride(), *hidden.stride(),
-            D_HEAD=dh, D_EXPERT=de, NUM_HEADS=heads, NUM_EXPERTS=experts,
-            BLOCK_T=block_t, BLOCK_DE=block_de, BLOCK_DH=block_dh,
-            num_warps=4, num_stages=1, matrix_instr_nonkdim=16,
-            kpack=1, waves_per_eu=1, enable_fp_fusion=False,
+            x,
+            w_gate,
+            w_up,
+            hidden,
+            gather_ids,
+            tile_experts,
+            starts,
+            ends,
+            tile_base,
+            *x.stride(),
+            *w_gate.stride(),
+            *w_up.stride(),
+            *hidden.stride(),
+            d_head=dh,
+            d_expert=de,
+            num_heads=heads,
+            num_experts=experts,
+            block_t=block_t,
+            block_de=block_de,
+            block_dh=block_dh,
+            num_warps=4,
+            num_stages=1,
+            matrix_instr_nonkdim=16,
+            kpack=1,
+            waves_per_eu=1,
+            enable_fp_fusion=False,
         )
         _mh_moe_stage2_kernel[(active, 1)](
-            hidden, w_down, routed_output, gather_ids, probs, route_counts, route_experts, route_positions, tile_experts, starts, ends,
-            tile_base, *hidden.stride(), *w_down.stride(), routed_output.stride(0), 0, routed_output.stride(1),
-            D_HEAD=dh, D_EXPERT=de, NUM_HEADS=heads, NUM_EXPERTS=experts,
-            BLOCK_T=block_t, BLOCK_DH=down_block_dh, BLOCK_DE=down_block_de,
-            SEQUENCE=tokens, ROUTE_WIDTH=8,
-            num_warps=4, num_stages=2, matrix_instr_nonkdim=16,
-            kpack=1, waves_per_eu=1, enable_fp_fusion=False,
+            hidden,
+            w_down,
+            routed_output,
+            gather_ids,
+            probs,
+            route_counts,
+            route_experts,
+            route_positions,
+            tile_experts,
+            starts,
+            ends,
+            tile_base,
+            *hidden.stride(),
+            *w_down.stride(),
+            routed_output.stride(0),
+            0,
+            routed_output.stride(1),
+            d_head=dh,
+            d_expert=de,
+            num_heads=heads,
+            num_experts=experts,
+            block_t=block_t,
+            block_dh=down_block_dh,
+            block_de=down_block_de,
+            sequence=tokens,
+            route_width=8,
+            num_warps=4,
+            num_stages=2,
+            matrix_instr_nonkdim=16,
+            kpack=1,
+            waves_per_eu=1,
+            enable_fp_fusion=False,
         )
     _ordered_route_reduce[(tokens * heads,)](
-        routed_output, route_experts, route_positions, output, *output.stride(),
-        SEQUENCE=tokens, D_HEAD=dh, TOP_K=top_k, ROUTE_WIDTH=8,
-        num_warps=4, enable_fp_fusion=False,
+        routed_output,
+        route_experts,
+        route_positions,
+        output,
+        *output.stride(),
+        sequence=tokens,
+        d_head=dh,
+        top_k=top_k,
+        route_width=8,
+        num_warps=4,
+        enable_fp_fusion=False,
     )
     return output

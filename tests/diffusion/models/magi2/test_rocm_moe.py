@@ -223,3 +223,57 @@ def test_ordered_experts_repeat_exactly(seed):
         ref = two_stage_mh_moe_forward(*args)
         for _ in range(3):
             torch.testing.assert_close(two_stage_mh_moe_forward(*args), ref, rtol=0, atol=0)
+
+
+@pytest.mark.cpu
+def test_two_stage_rejects_route_output_above_budget_before_allocation():
+    from vllm_omni.diffusion.models.magi2.layers.rocm.two_stage_moe import (
+        MAX_ROUTE_OUTPUT_BYTES,
+        two_stage_mh_moe_forward,
+    )
+
+    tokens = MAX_ROUTE_OUTPUT_BYTES // (2 * 6 * 256 * 2) + 1
+    x = torch.empty(tokens, 2, 256, device="meta", dtype=torch.bfloat16)
+    ids = torch.empty(tokens * 2 * 6, device="meta", dtype=torch.int32)
+    probabilities = torch.empty_like(ids, dtype=torch.float32)
+    offsets = torch.empty(17, device="meta", dtype=torch.int64)
+    gate = torch.empty(16, 256, 1280, device="meta", dtype=torch.bfloat16)
+    down = torch.empty(16, 1280, 256, device="meta", dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="route output exceeds"):
+        two_stage_mh_moe_forward(x, ids, probabilities, offsets, gate, gate, down)
+
+
+@hardware_test(res={"rocm": "MI325"}, num_cards=1)
+@pytest.mark.skipif(not current_omni_platform.is_rocm(), reason="requires ROCm")
+@pytest.mark.parametrize("tokens,expected_path", [(121010, "two_stage"), (174762, "two_stage"), (174763, "fused")])
+def test_two_stage_540p_dispatch_and_budget_boundary(monkeypatch, tokens, expected_path):
+    import vllm_omni.diffusion.models.magi2.layers.rocm.mh_moe as backend
+
+    monkeypatch.setenv("MAGI2_ROCM_TWO_STAGE_MOE", "1")
+    monkeypatch.setenv("MAGI2_DETERMINISTIC", "0")
+    config = Magi2MultiHeadMoEConfig(
+        hidden_size=512,
+        num_heads=2,
+        num_experts=8,
+        top_k=6,
+        expert_intermediate_size=1280,
+        params_dtype=torch.bfloat16,
+    )
+    model = Magi2MultiHeadMoE(config).to(device="cuda")
+    calls = []
+
+    def two_stage(*args):
+        calls.append("two_stage")
+        return torch.zeros_like(args[0])
+
+    def fused(*args, deterministic=False, preserve_eager_rounding=True):
+        calls.append("fused")
+        return torch.zeros_like(args[0])
+
+    monkeypatch.setattr(backend, "two_stage_mh_moe_forward", two_stage)
+    monkeypatch.setattr(backend, "triton_mh_moe_forward", fused)
+    x = torch.zeros(tokens, 512, device="cuda", dtype=torch.bfloat16)
+    with torch.inference_mode():
+        output = model(x)
+    assert calls == [expected_path]
+    assert output.shape == x.shape
