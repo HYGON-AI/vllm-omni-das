@@ -115,6 +115,18 @@ back to the default implementation. This is a ROCm option, not part of the
 L20X measurements below; validate output quality and latency on your workload
 before enabling it. Unset the variable or set it to `0` to restore the default.
 
+An independent experimental ROCm stream-mixing option is
+`MAGI2_ROCM_MHC_STREAM_MIX=1`, disabled by default and read when the MAGI-2
+mHC handler is constructed. It specializes pre/post contractions for contiguous
+four-stream BF16 inputs without autocast or gradients, including compiled
+regions. Other inputs retain the existing implementation. Coefficient
+preparation and Sinkhorn are unchanged; post mixing separately rounds the
+residual and branch terms before addition. Operator checks cover eager and
+compiled dispatch and BF16 rounding. Combined generation runs do not establish
+a standalone end-to-end benefit or video/audio quality equivalence; validate
+both on your workload before enabling this experimental option.
+Unset the variable or set it to `0` before worker startup to restore the default.
+
 Each worker process supports one MAGI-2 pipeline instance. Pipeline startup
 sets process-wide deterministic state, so multi-pipeline tests and deployments
 must use separate worker processes rather than constructing multiple instances
