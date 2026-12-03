@@ -9,7 +9,7 @@ requests via the OpenAI-compatible chat completions API exposed by
 Equivalent to running:
 
     vllm-omni serve "bytedance-research/Lance" --omni \\
-        --pipeline lance --enforce-eager --trust-remote-code --port 8091
+        --deploy-config vllm_omni/deploy/lance.yaml --port 8091
 
     # text2img
     python3 examples/online_serving/lance/openai_chat_client.py \\
@@ -25,6 +25,7 @@ from vllm.assets.image import ImageAsset
 
 from tests.helpers.mark import hardware_test
 from tests.helpers.runtime import OmniServerParams
+from tests.helpers.stage_config import get_deploy_config_path
 from vllm_omni.diffusion.models.lance.prompts import (
     VIDEO_PAD,
     VISION_END,
@@ -42,26 +43,12 @@ IMG2IMG_PROMPT = "Convert this into a vibrant cartoon-style illustration"
 # Lance vision block: <|vision_start|><|video_pad|><|vision_end|>
 _VISION_BLOCK = f"{VISION_START}{VIDEO_PAD}{VISION_END}"
 
-# Lance is single-stage diffusion — no deploy YAML.  Pass the engine
-# knobs that used to live in ``vllm_omni/deploy/lance.yaml`` via CLI
-# flags so ``create_default_diffusion`` builds the stage config.
-_LANCE_SERVE_ARGS = [
-    "--pipeline",
-    "lance",
-    "--max-num-batched-tokens",
-    "32768",
-    "--max-num-seqs",
-    "1",
-    "--enforce-eager",
-    "--trust-remote-code",
-    "--no-enable-prefix-caching",
-    "--no-async-chunk",
-]
-
+# Lance's HF config has no ``model_type``; ``lance.yaml`` selects the
+# pipeline and carries the engine knobs (eager, no prefix caching, etc.).
 test_params = [
     OmniServerParams(
         model=MODEL,
-        server_args=_LANCE_SERVE_ARGS,
+        stage_config_path=get_deploy_config_path("lance.yaml"),
         stage_init_timeout=300,
     ),
 ]
