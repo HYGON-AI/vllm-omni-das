@@ -1,3 +1,5 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
+
 """
 Setup script for vLLM-Omni with hardware-dependent installation.
 
@@ -7,37 +9,10 @@ dependencies (CUDA/ROCm/CPU/XPU/NPU/MUSA) without requiring extras like `[cuda]`
 """
 
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 from setuptools import setup
 from setuptools_scm import get_version
-
-
-def uninstall_onnxruntime() -> None:
-    """
-    Uninstall onnxruntime package if it exists.
-
-    This is necessary for ROCm environments where onnxruntime may conflict
-    with ROCm-specific dependencies.
-    """
-    try:
-        import pkg_resources
-
-        try:
-            pkg_resources.get_distribution("onnxruntime")
-            print("Found onnxruntime installed, uninstalling for ROCm compatibility...")
-            subprocess.check_call(
-                [sys.executable, "-m", "pip", "uninstall", "-y", "onnxruntime"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            print("Successfully uninstalled onnxruntime")
-        except pkg_resources.DistributionNotFound:
-            print("onnxruntime not installed, skipping uninstall")
-    except Exception as e:
-        print(f"Warning: Failed to uninstall onnxruntime: {e}")
 
 
 def detect_target_device() -> str:
@@ -82,7 +57,6 @@ def detect_target_device() -> str:
         # Check for ROCm (AMD)
         if torch.version.hip is not None:
             print("Detected ROCm backend from torch")
-            uninstall_onnxruntime()
             return "rocm"
 
         # Check for NPU (Ascend)
