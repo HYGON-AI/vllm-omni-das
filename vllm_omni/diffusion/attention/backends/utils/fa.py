@@ -81,7 +81,7 @@ if current_omni_platform.is_rocm():
             pass
 
     if flash_attn_func is None:
-        # DCU's flash-attn wheel does not re-export the top-level names;
+        # HCU's flash-attn wheel does not re-export the top-level names;
         # fall back to the submodule where they are actually defined.
         try:
             from flash_attn.flash_attn_interface import (  # noqa: F401

@@ -27,7 +27,7 @@ def main():
     from transformers import Qwen3OmniMoeProcessor  # noqa: F401
 
     if not torch.cuda.is_available() or torch.accelerator.device_count() < 2:
-        raise RuntimeError("The TP2 accuracy job needs at least two visible DCU devices")
+        raise RuntimeError("The TP2 accuracy job needs at least two visible HCU devices")
     for index in range(torch.accelerator.device_count()):
         print(f"Device {index}: {torch.cuda.get_device_name(index)}", flush=True)
 
