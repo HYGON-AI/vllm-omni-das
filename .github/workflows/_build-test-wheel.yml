@@ -1,0 +1,283 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+name: Build and test wheel (v0.33.0rc1)
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Approved PR head SHA, or empty to use the caller's commit
+        type: string
+        default: ''
+      base_sha:
+        description: PR base SHA to merge the approved head into
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build-wheel:
+    name: Build HCU wheel
+    runs-on: hygon-build
+    timeout-minutes: 180
+    container:
+      image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYPI_URL: ${{ vars.PYPI_URL }}
+      AICC_INSTALLER_URL: ${{ vars.AICC_INSTALLER_URL }}
+      HCU_BUILD_IMAGE: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
+      VLLM_OMNI_VERSION_OVERRIDE: '0.33.0rc1'
+      VLLM_OMNI_TARGET_DEVICE: 'hcu'
+    steps:
+      - name: Mask internal endpoints
+        env:
+          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
+          HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
+        run: |
+          for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}" "${PYPI_URL:-}" "${AICC_INSTALLER_URL:-}"; do
+            [[ -n "$val" ]] || continue
+            echo "::add-mask::$val"
+            host="${val#*://}"
+            host="${host%%/*}"
+            [[ -n "$host" ]] && echo "::add-mask::$host"
+            host_only="${host%%:*}"
+            [[ -n "$host_only" ]] && echo "::add-mask::$host_only"
+          done
+
+      - name: Checkout source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge approved PR source
+        if: ${{ inputs.base_sha != '' }}
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          head_sha=$(git rev-parse HEAD)
+          merge_date=$(git show -s --format=%cI "$head_sha")
+          git checkout --detach "$BASE_SHA"
+          GIT_AUTHOR_DATE="$merge_date" GIT_COMMITTER_DATE="$merge_date" \
+            git -c user.name='vllm-omni CI' -c user.email='ci@localhost' \
+            merge --no-ff --no-edit "$head_sha"
+          echo "PR head commit: ${head_sha}"
+          echo "PR base commit: ${BASE_SHA}"
+          echo "Integrated commit: $(git rev-parse HEAD)"
+
+      - name: Verify base environment and install build tools
+        run: |
+          set -euo pipefail
+          : "${PYPI_URL:?Set PYPI_URL in repository/organization variables}"
+          : "${AICC_INSTALLER_URL:?Set AICC_INSTALLER_URL in repository/organization variables}"
+          PIP_INDEX_URL="${PYPI_URL%/}/nightly/dtk2610/+simple/"
+          PIP_TRUSTED_HOST="$(python -c 'import os, urllib.parse; print(urllib.parse.urlparse(os.environ["PYPI_URL"]).hostname)')"
+          # Preserve the image/runner driver libraries ahead of DTK fallback copies.
+          LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH}:}/opt/dtk/.hyhal/hsa/lib:/opt/dtk/.hyhal/hydm/lib:/opt/dtk/.hyhal/rocm_smi/lib"
+          {
+            echo "PIP_INDEX_URL=${PIP_INDEX_URL}"
+            echo "PIP_TRUSTED_HOST=${PIP_TRUSTED_HOST}"
+            echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH}"
+          } >> "$GITHUB_ENV"
+          export PIP_INDEX_URL PIP_TRUSTED_HOST LD_LIBRARY_PATH
+
+          python - <<'PY'
+          import importlib.metadata as metadata
+          import json
+          import os
+          import platform
+          import sys
+          from pathlib import Path
+          from packaging.version import Version
+
+          assert sys.version_info[:2] == (3, 12), sys.version
+          assert Version(metadata.version("vllm")).release[:2] == (0, 33)
+          Path("output").mkdir(exist_ok=True)
+          packages = ("torch", "vllm", "hcu-adapter", "hcu-vllm-das-plugin")
+          environment = {name: metadata.version(name) for name in packages}
+          for name in ("torchaudio", "torchvision"):
+              try:
+                  environment[name] = metadata.version(name)
+              except metadata.PackageNotFoundError:
+                  pass
+          environment["python"] = platform.python_version()
+          environment["image"] = os.environ["HCU_BUILD_IMAGE"]
+          environment["dtk"] = Path("/opt/dtk/.info/rocm_version").read_text().strip()
+          Path("output/build-environment.json").write_text(json.dumps(environment, indent=2) + "\n")
+          print(environment)
+          PY
+
+          curl --fail --location --retry 3 --output /tmp/hcu_llvm_installer.sh "$AICC_INSTALLER_URL"
+          bash /tmp/hcu_llvm_installer.sh --dtk-dir /opt/dtk
+          test -f /opt/dtk/hcu_llvm.info && cat /opt/dtk/hcu_llvm.info
+          grep -Eq 'dtk2610([.+-]|$)' /opt/dtk/hcu_llvm.info
+          python -m pip install --upgrade --no-cache-dir ciupload
+          python -m pip show ciupload
+
+      - name: Build, test, repair, and package wheel
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bash build_hcu_wheel.sh
+          python -m pip install --no-cache-dir PyYAML regex
+          python -m unittest discover -s ci/qwen3_omni_accuracy -p test_ci_asr.py
+          TORCH_VERSION=$(python -c 'import torch; print(torch.__version__.split("+")[0])')
+          GIT_COMMIT=$(git rev-parse --short=6 HEAD)
+          CIUpload REPAIR \
+            --dtk_version 2610 \
+            --torch_version "$TORCH_VERSION" \
+            --git_commit "$GIT_COMMIT" \
+            --outputdir output \
+            -f dist/*.whl
+          python ci/check_hcu_wheel.py output "$VLLM_OMNI_VERSION_OVERRIDE"
+          python tools/check_wheel_package_data.py --source-root . --wheel output/*.whl
+          git rev-parse HEAD > output/build-commit.txt
+          printf '%s\n' 2610 > output/build-dtk.txt
+          mkdir -p output/qwen3_omni_accuracy
+          cp ci/qwen3_omni_accuracy/*.{py,sh,yaml,txt,md} output/qwen3_omni_accuracy/
+          sha256sum output/*.whl | tee output/SHA256SUMS
+
+      - name: Upload wheel artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wheel-v0.33.0rc1
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
+
+  hcu-runtime-check:
+    name: HCU runtime preflight
+    runs-on: hygon-bw1100-2card
+    timeout-minutes: 30
+    container:
+      image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI_PROJECT_DIR: ${{ github.workspace }}
+      CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Mask internal endpoints
+        env:
+          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
+          HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
+        run: |
+          for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}"; do
+            [[ -n "$val" ]] || continue
+            echo "::add-mask::$val"
+            host="${val#*://}"
+            host="${host%%/*}"
+            [[ -n "$host" ]] && echo "::add-mask::$host"
+            host_only="${host%%:*}"
+            [[ -n "$host_only" ]] && echo "::add-mask::$host_only"
+          done
+
+      - name: Checkout source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge approved PR source
+        if: ${{ inputs.base_sha != '' }}
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          head_sha=$(git rev-parse HEAD)
+          merge_date=$(git show -s --format=%cI "$head_sha")
+          git checkout --detach "$BASE_SHA"
+          GIT_AUTHOR_DATE="$merge_date" GIT_COMMITTER_DATE="$merge_date" \
+            git -c user.name='vllm-omni CI' -c user.email='ci@localhost' \
+            merge --no-ff --no-edit "$head_sha"
+
+      - name: Run HCU runtime preflight
+        run: |
+          set -euo pipefail
+          mkdir -p "$CI_PROJECT_DIR/report/hcu_runtime/$CI_JOB_ID"
+          export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH}:}/opt/dtk/.hyhal/hsa/lib:/opt/dtk/.hyhal/hydm/lib:/opt/dtk/.hyhal/rocm_smi/lib"
+          python -u ci/qwen3_omni_accuracy/check_hcu_runtime.py 2>&1 | tee "$CI_PROJECT_DIR/report/hcu_runtime/$CI_JOB_ID/preflight.log"
+
+      - name: Upload runtime preflight log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hcu-runtime-preflight-v0.33.0rc1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: report/hcu_runtime/
+          if-no-files-found: warn
+          retention-days: 14
+
+  qwen3-omni-asr:
+    name: Qwen3-Omni ASR (WenetSpeech)
+    needs: [build-wheel, hcu-runtime-check]
+    runs-on: hygon-bw1100-2card
+    timeout-minutes: 2880
+    container:
+      image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYPI_URL: ${{ vars.PYPI_URL }}
+      CI_PROJECT_DIR: ${{ github.workspace }}
+      CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      VLLM_ROCM_USE_AITER_MOE: '1'
+      QWEN3_MODEL: ${{ vars.QWEN3_MODEL || '/DL_DATA/llm-models/Qwen/Qwen3-Omni-30B-A3B-Instruct' }}
+      QWEN3_ACCURACY_ROOT: ${{ vars.QWEN3_ACCURACY_ROOT || '/qwen3_omni_accuracy_tests' }}
+      QWEN3_INIT_TIMEOUT: '7200'
+      QWEN3_STAGE_INIT_TIMEOUT: '7200'
+      WENET_MANIFEST_DIR: ${{ vars.WENET_MANIFEST_DIR || '/public5/AItest_0316/guochy1/qwen3-omni-ci-data' }}
+      WENET_DATA_ROOT: ${{ vars.WENET_DATA_ROOT || '/public5/AItest_0316/guochy1/qwen3-omni-ci-data/segments' }}
+      WENET_SAMPLE_SIZE: '0'
+      # Retain the prior CI regression limits until a 0.33 baseline is approved.
+      WENET_NET_MAX_CER: '0.0672'
+      WENET_MEETING_MAX_CER: '0.0788'
+    steps:
+      - name: Mask internal endpoints
+        env:
+          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
+          HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
+        run: |
+          for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}" "${PYPI_URL:-}"; do
+            [[ -n "$val" ]] || continue
+            echo "::add-mask::$val"
+            host="${val#*://}"
+            host="${host%%/*}"
+            [[ -n "$host" ]] && echo "::add-mask::$host"
+            host_only="${host%%:*}"
+            [[ -n "$host_only" ]] && echo "::add-mask::$host_only"
+          done
+
+      - name: Download wheel artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wheel-v0.33.0rc1
+          path: output
+
+      - name: Configure pip index and run Qwen3-Omni ASR evaluation
+        run: |
+          set -euo pipefail
+          : "${PYPI_URL:?Set PYPI_URL in repository/organization variables}"
+          export PIP_INDEX_URL="${PYPI_URL%/}/nightly/dtk2610/+simple/"
+          export PIP_TRUSTED_HOST="$(python -c 'import os, urllib.parse; print(urllib.parse.urlparse(os.environ["PYPI_URL"]).hostname)')"
+          timeout -k 60s 47h bash "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/run_ci.sh"
+
+      - name: Upload ASR reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qwen3-omni-asr-report-v0.33.0rc1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: report/qwen3_omni/
+          if-no-files-found: warn
+          retention-days: 14

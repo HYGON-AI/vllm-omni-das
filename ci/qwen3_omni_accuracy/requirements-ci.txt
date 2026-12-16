@@ -1,0 +1,5 @@
+# Streaming the multi-GB WenetSpeech metadata; audio/model deps live in the image.
+ijson==3.4.0
+librosa>=0.10,<0.12
+PyYAML>=6
+regex>=2024.9.11
