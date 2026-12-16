@@ -1,4 +1,4 @@
-# DCU bw151 Qwen3-TTS deploy profile, ported from zhangpc 0.18 stage config.
+# HCU bw151 Qwen3-TTS deploy profile, ported from zhangpc 0.18 stage config.
 async_chunk: true
 connectors:
   connector_of_shared_memory:
@@ -29,7 +29,6 @@ stages:
   max_model_len: 4096
   devices: '0'
   enforce_eager: false
-  distributed_executor_backend: mp
   output_connectors:
     to_stage_1: connector_of_shared_memory
   default_sampling_params:
@@ -53,7 +52,6 @@ stages:
   max_model_len: 32768
   devices: '0'
   enforce_eager: true
-  distributed_executor_backend: mp
   input_connectors:
     from_stage_0: connector_of_shared_memory
   default_sampling_params:

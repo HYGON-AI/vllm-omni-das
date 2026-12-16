@@ -1,6 +1,6 @@
-# Qwen3-TTS DCU bw151 配置指南
+# Qwen3-TTS HCU bw151 配置指南
 
-本文档说明 Qwen3-TTS 在 DCU `bw151` 上的推荐部署配置，包括不同模型对应的
+本文档说明 Qwen3-TTS 在 HCU `bw151` 上的推荐部署配置，包括不同模型对应的
 YAML 文件、推荐环境变量和启动命令。以下路径以 vLLM-Omni 0.21 仓库为准。
 
 ## 优化递进关系
@@ -18,7 +18,7 @@ YAML 文件、推荐环境变量和启动命令。以下路径以 vLLM-Omni 0.21
 
 | 阶段 | 含义 |
 |---|---|
-| `0.21 bw151 YAML` | 在 0.21 基础上使用 DCU bw151 分场景 YAML。 |
+| `0.21 bw151 YAML` | 在 0.21 基础上使用 HCU bw151 分场景 YAML。 |
 | `0.21 + HIP sampler` | 在 `0.21 bw151 YAML` 基础上开启 HIP top-k sampler。 |
 | `0.21 + stream chunk` | 在 `0.21 bw151 YAML + HIP sampler` 基础上增加 stream-only 阶梯式 chunk。 |
 
@@ -38,7 +38,7 @@ export QWEN3_TTS_MODEL_ROOT=/path/to/Qwen3-TTS
 场景级 YAML 位于：
 
 ```text
-${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_dcu/bw151/
+${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_hcu/bw151/
 ```
 
 高并发双卡配置位于：
@@ -97,7 +97,7 @@ export QWEN3_TTS_USE_HIP_TOPK_SAMPLER=1
 常规低并发和客户标准 benchmark 使用场景级 `bw151` YAML。每次启动一个模型服务，
 stream 和 non-stream 请求共用同一个 server。
 
-启动前先进入仓库目录，并按需要选择一张 DCU：
+启动前先进入仓库目录，并按需要选择一张 HCU：
 
 ```bash
 export VLLM_OMNI_HOME=/path/to/vllm-omni-0.21
@@ -142,7 +142,7 @@ export QWEN3_TTS_USE_HIP_TOPK_SAMPLER=1
 export TORCHINDUCTOR_MAX_AUTOTUNE=1
 
 vllm-omni serve "${QWEN3_TTS_MODEL_ROOT}/Qwen3-TTS-12Hz-0.6B-Base" \
-  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_dcu/bw151/qwen3_tts_0_6b_base.yaml" \
+  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_hcu/bw151/qwen3_tts_0_6b_base.yaml" \
   --host 0.0.0.0 \
   --port 8001 \
   --trust-remote-code \
@@ -162,7 +162,7 @@ export QWEN3_TTS_USE_HIP_TOPK_SAMPLER=1
 export TORCHINDUCTOR_MAX_AUTOTUNE=1
 
 vllm-omni serve "${QWEN3_TTS_MODEL_ROOT}/Qwen3-TTS-12Hz-1.7B-Base" \
-  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_dcu/bw151/qwen3_tts_1_7b_base.yaml" \
+  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_hcu/bw151/qwen3_tts_1_7b_base.yaml" \
   --host 0.0.0.0 \
   --port 8001 \
   --trust-remote-code \
@@ -182,7 +182,7 @@ export QWEN3_TTS_USE_HIP_TOPK_SAMPLER=1
 export TORCHINDUCTOR_MAX_AUTOTUNE=1
 
 vllm-omni serve "${QWEN3_TTS_MODEL_ROOT}/Qwen3-TTS-12Hz-0.6B-CustomVoice" \
-  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_dcu/bw151/qwen3_tts_0_6b_customvoice.yaml" \
+  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_hcu/bw151/qwen3_tts_0_6b_customvoice.yaml" \
   --host 0.0.0.0 \
   --port 8001 \
   --trust-remote-code \
@@ -203,7 +203,7 @@ export TORCHINDUCTOR_MAX_AUTOTUNE=1
 export TORCHINDUCTOR_MAX_AUTOTUNE_POINTWISE=1
 
 vllm-omni serve "${QWEN3_TTS_MODEL_ROOT}/Qwen3-TTS-12Hz-1.7B-CustomVoice" \
-  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_dcu/bw151/qwen3_tts_1_7b_customvoice.yaml" \
+  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_hcu/bw151/qwen3_tts_1_7b_customvoice.yaml" \
   --host 0.0.0.0 \
   --port 8001 \
   --trust-remote-code \
@@ -223,7 +223,7 @@ export QWEN3_TTS_USE_HIP_TOPK_SAMPLER=1
 export TORCHINDUCTOR_MAX_AUTOTUNE=1
 
 vllm-omni serve "${QWEN3_TTS_MODEL_ROOT}/Qwen3-TTS-12Hz-1.7B-VoiceDesign" \
-  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_dcu/bw151/qwen3_tts_1_7b_voicedesign.yaml" \
+  --deploy-config "${VLLM_OMNI_HOME}/vllm_omni/deploy/qwen3_tts_hcu/bw151/qwen3_tts_1_7b_voicedesign.yaml" \
   --host 0.0.0.0 \
   --port 8001 \
   --trust-remote-code \
@@ -262,7 +262,7 @@ codec_chunk_schedule_frames=[2, 8, 32, 150]
 Stage1 Code2Wav 分到不同 GPU，适合持续高并发吞吐测试。它和单卡 `bw151` YAML
 不是同一性能口径，性能数据需要分开记录。
 
-高并发 YAML 内部使用 `devices: "0"` 和 `devices: "1"`。实际使用哪两张物理 DCU，
+高并发 YAML 内部使用 `devices: "0"` 和 `devices: "1"`。实际使用哪两张物理 HCU，
 由 `HIP_VISIBLE_DEVICES` 决定。例如 `HIP_VISIBLE_DEVICES=7,5` 表示 YAML 中的
 逻辑 `0/1` 分别对应物理卡 `7/5`。
 
