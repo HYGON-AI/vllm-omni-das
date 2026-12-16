@@ -1,0 +1,78 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+name: Publish nightly wheel (v0.29.0rc1)
+
+on:
+  workflow_call:
+    secrets:
+      PYPI_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+
+jobs:
+  publish:
+    name: Publish nightly wheel
+    runs-on: hygon-build
+    timeout-minutes: 60
+    container:
+      image: ${{ vars.HCU_CI_IMAGE_V029 || format('{0}/jenkins/model_test_env/vllm:0.28.1rc1-latest', vars.HARBOR_SITE) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYPI_URL: ${{ vars.PYPI_URL }}
+      PYPI_PASSWORD: ${{ secrets.PYPI_PASSWORD }}
+      DTK_PKG: '/ArchivedFile/dtk-pkg/dtk26.10/DTK-26.10-Ubuntu22.04-x86_64.tar.gz'
+    steps:
+      - name: Mask internal endpoints
+        env:
+          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
+          HCU_CI_IMAGE_V029: ${{ vars.HCU_CI_IMAGE_V029 }}
+        run: |
+          for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V029:-}" "${PYPI_URL:-}"; do
+            [[ -n "$val" ]] || continue
+            echo "::add-mask::$val"
+            host="${val#*://}"
+            host="${host%%/*}"
+            [[ -n "$host" ]] && echo "::add-mask::$host"
+            host_only="${host%%:*}"
+            [[ -n "$host_only" ]] && echo "::add-mask::$host_only"
+          done
+
+      - name: Checkout integrated source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download repaired wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wheel-v0.29.0rc1
+          path: output
+
+      - name: Publish nightly wheel
+        run: |
+          set -euo pipefail
+          : "${PYPI_URL:?Set PYPI_URL in repository/organization variables}"
+          : "${PYPI_PASSWORD:?Set PYPI_PASSWORD in repository/organization secrets}"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          DEVPI_URL="${PYPI_URL%/}/"
+          PIP_INDEX_URL="${PYPI_URL%/}/nightly/dtk2610/+simple/"
+          PIP_TRUSTED_HOST="$(python -c 'import os, urllib.parse; print(urllib.parse.urlparse(os.environ["PYPI_URL"]).hostname)')"
+          export DEVPI_URL PIP_INDEX_URL PIP_TRUSTED_HOST
+
+          python -m pip install --upgrade --no-cache-dir ciupload
+          python -m pip show ciupload | sed -n '1,2p'
+          CIUpload NIGHTLY \
+            --devpi_url "${DEVPI_URL}" \
+            --password "${PYPI_PASSWORD}" \
+            --dtk_pkg_name "$(basename "${DTK_PKG}")" \
+            --record \
+            --repo "${GITHUB_WORKSPACE}" \
+            -f output/*.whl
