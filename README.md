@@ -14,6 +14,23 @@ Easy, fast, and cheap omni-modality model serving for everyone
 
 ---
 
+## Hygon HCU Adaptation
+
+```text
+Upstream: https://github.com/vllm-project/vllm-omni
+Branch: main
+Tag: v0.29.0rc1
+Commit: aff7d64948f6c0e81e9b3272234623044e215967
+Upstream license: Apache-2.0
+Modified by Hygon Information Technology Co., Ltd.
+```
+
+This branch includes Hygon HCU build and CI integration, platform compatibility
+changes, Qwen3-TTS deployment configurations and an optional HIP top-k sampler,
+and Qwen3-Omni accuracy evaluation tooling. These changes do not imply that all
+upstream models or deployment configurations have been validated on HCU.
+Upstream and third-party copyright and license notices remain applicable.
+
 *Latest News* 🔥
 
 - [2026/08] We released [0.28.0](https://github.com/vllm-project/vllm-omni/releases/tag/v0.28.0), featuring production-ready [MiniMax H3](recipes/MiniMaxAI/MiniMax-H3.md) serving on GPU and NPU, a unified AR/DiT paged KV cache runtime, and enhanced realtime full-duplex serving for the [MiniCPM-o series](recipes/OpenBMB/MiniCPM-o-4_5.md).
