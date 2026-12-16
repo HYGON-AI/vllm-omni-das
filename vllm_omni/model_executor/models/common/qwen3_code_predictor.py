@@ -1150,7 +1150,12 @@ class CodePredictorWrapper(nn.Module):
                 # "per_call" mode: temperature-scaled + top-k -> Gumbel-max
                 if use_sampling:
                     scaled = logits * inv_temperature
-                    if get_hip_topk_sampler is not None and top_k > 0 and top_p == 1.0:
+                    if (
+                        get_hip_topk_sampler is not None
+                        and 0 < top_k <= 1024
+                        and top_p == 1.0
+                        and sample_generator is None
+                    ):
                         sampler = _get_hip_topk_sampler()
                         topk_vals, topk_indices = scaled.topk(top_k, dim=-1)
                         seed = int(torch.cuda.initial_seed() & ((1 << 63) - 1))
