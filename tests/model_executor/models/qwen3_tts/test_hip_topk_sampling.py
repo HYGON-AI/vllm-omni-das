@@ -1,13 +1,11 @@
 # Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Real HCU sampling regressions using the HIP extension and production forward.
+"""HCU regression tests for HIP top-k sampling and request RNG handling.
 
-Tests use a weights-free synthetic trunk and are skipped when torch or a HIP
-device is unavailable. No CPU-only mock dispatch tests are included.
-Run explicitly with --noconftest when model/serving dependencies are unavailable.
-These tests do not cover checkpoint loading, serving, torch.compile or graph capture.
-OMNI_CODE_PREDICTOR_SOURCE optionally selects an unmodified pre-fix source snapshot.
+Uses the real HIP extension and production sampling path with synthetic weights
+and a simplified model trunk, rather than full-model inference.
+Tests are skipped when PyTorch or a HIP device is unavailable.
 """
 
 import ast
