@@ -13,6 +13,22 @@ on:
         description: PR base SHA to merge the approved head into
         type: string
         default: ''
+      harbor_site:
+        description: Internal Harbor registry host:port
+        type: string
+        default: ''
+      pypi_url:
+        description: Internal devpi/PyPI base URL
+        type: string
+        default: ''
+      resource_server_url:
+        description: Internal resource server base URL
+        type: string
+        default: ''
+      aicc_installer_url:
+        description: Optional override for AICC installer URL
+        type: string
+        default: ''
     outputs:
       image:
         description: Resolved immutable container image digest
@@ -31,7 +47,7 @@ jobs:
     steps:
       - name: Mask internal endpoints
         env:
-          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
+          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
           HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
         run: |
           for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}"; do
@@ -47,8 +63,8 @@ jobs:
       - name: Pin image tag to sha256 digest
         id: resolve
         env:
-          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
-          SOURCE_IMAGE: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
+          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
+          SOURCE_IMAGE: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', inputs.harbor_site || vars.HARBOR_SITE) }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -112,16 +128,16 @@ jobs:
       run:
         shell: bash
     env:
-      PYPI_URL: ${{ vars.PYPI_URL }}
-      RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
-      AICC_INSTALLER_URL: ${{ vars.AICC_INSTALLER_URL }}
+      PYPI_URL: ${{ inputs.pypi_url || vars.PYPI_URL }}
+      RESOURCE_SERVER_URL: ${{ inputs.resource_server_url || vars.RESOURCE_SERVER_URL }}
+      AICC_INSTALLER_URL: ${{ inputs.aicc_installer_url || vars.AICC_INSTALLER_URL }}
       HCU_BUILD_IMAGE: ${{ needs.resolve-image.outputs.image }}
       VLLM_OMNI_VERSION_OVERRIDE: '0.33.0rc1'
       VLLM_OMNI_TARGET_DEVICE: 'hcu'
     steps:
       - name: Mask internal endpoints
         env:
-          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
+          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
           HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
         run: |
           for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}" "${PYPI_URL:-}" "${RESOURCE_SERVER_URL:-}" "${AICC_INSTALLER_URL:-}"; do
@@ -255,7 +271,7 @@ jobs:
     steps:
       - name: Mask internal endpoints
         env:
-          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
+          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
           HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
         run: |
           for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}"; do
@@ -316,7 +332,7 @@ jobs:
       run:
         shell: bash
     env:
-      PYPI_URL: ${{ vars.PYPI_URL }}
+      PYPI_URL: ${{ inputs.pypi_url || vars.PYPI_URL }}
       CI_PROJECT_DIR: ${{ github.workspace }}
       CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       VLLM_ROCM_USE_AITER_MOE: '1'
@@ -333,7 +349,7 @@ jobs:
     steps:
       - name: Mask internal endpoints
         env:
-          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
+          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
           HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
         run: |
           for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}" "${PYPI_URL:-}"; do

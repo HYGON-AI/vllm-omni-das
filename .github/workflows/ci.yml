@@ -78,6 +78,10 @@ jobs:
     with:
       source_sha: ${{ github.event.pull_request.head.sha || '' }}
       base_sha: ${{ github.event.pull_request.base.sha || '' }}
+      harbor_site: ${{ vars.HARBOR_SITE }}
+      pypi_url: ${{ vars.PYPI_URL }}
+      resource_server_url: ${{ vars.RESOURCE_SERVER_URL }}
+      aicc_installer_url: ${{ vars.AICC_INSTALLER_URL }}
 
   ci-result:
     name: ci-result
