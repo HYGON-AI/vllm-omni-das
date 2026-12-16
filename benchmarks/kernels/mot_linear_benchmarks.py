@@ -1,4 +1,5 @@
 # ruff: noqa: N803
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 """MoT (Mixture-of-Tokens) GEMM kernel benchmark and auto-tuning.
 
@@ -773,9 +774,7 @@ def main(args: argparse.Namespace):
 
     if not current_platform.is_cuda():
         raise NotImplementedError(
-            "Non-CUDA environment detected!"
-            "This benchmark script has not been fully tested on"
-            "AMD GPUs and may produce errors or suboptimal results."
+            "This benchmark currently supports CUDA platforms only; detected a non-CUDA platform."
         )
 
     # ---- 1. Extract model shapes ----
