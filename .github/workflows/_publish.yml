@@ -4,19 +4,6 @@ name: Publish nightly wheel (v0.33.0rc1)
 
 on:
   workflow_call:
-    inputs:
-      image:
-        description: Resolved immutable container image digest
-        required: true
-        type: string
-      harbor_site:
-        description: Internal Harbor registry host:port
-        type: string
-        default: ''
-      pypi_url:
-        description: Internal devpi/PyPI base URL
-        type: string
-        default: ''
     secrets:
       PYPI_PASSWORD:
         required: true
@@ -32,18 +19,18 @@ jobs:
     runs-on: hygon-build
     timeout-minutes: 60
     container:
-      image: ${{ inputs.image }}
+      image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
     defaults:
       run:
         shell: bash
     env:
-      PYPI_URL: ${{ inputs.pypi_url || vars.PYPI_URL }}
+      PYPI_URL: ${{ vars.PYPI_URL }}
       PYPI_PASSWORD: ${{ secrets.PYPI_PASSWORD }}
       DTK_PKG: '/ArchivedFile/dtk-pkg/dtk26.10/DTK-26.10-Ubuntu22.04-x86_64.tar.gz'
     steps:
       - name: Mask internal endpoints
         env:
-          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
+          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
           HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
         run: |
           for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}" "${PYPI_URL:-}"; do

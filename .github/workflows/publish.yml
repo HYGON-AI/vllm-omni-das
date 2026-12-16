@@ -20,11 +20,6 @@ jobs:
   build-and-test:
     name: Build wheel, HCU preflight & Qwen3-Omni ASR
     uses: ./.github/workflows/_build-test-wheel.yml
-    with:
-      harbor_site: ${{ vars.HARBOR_SITE }}
-      pypi_url: ${{ vars.PYPI_URL }}
-      resource_server_url: ${{ vars.RESOURCE_SERVER_URL }}
-      aicc_installer_url: ${{ vars.AICC_INSTALLER_URL }}
 
   publish:
     name: Publish nightly wheel
@@ -35,9 +30,5 @@ jobs:
       pull-requests: read
       checks: read
     uses: ./.github/workflows/_publish.yml
-    with:
-      image: ${{ needs.build-and-test.outputs.image }}
-      harbor_site: ${{ vars.HARBOR_SITE }}
-      pypi_url: ${{ vars.PYPI_URL }}
     secrets:
       PYPI_PASSWORD: ${{ secrets.PYPI_PASSWORD }}

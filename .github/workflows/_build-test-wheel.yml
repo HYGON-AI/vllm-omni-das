@@ -13,131 +13,31 @@ on:
         description: PR base SHA to merge the approved head into
         type: string
         default: ''
-      harbor_site:
-        description: Internal Harbor registry host:port
-        type: string
-        default: ''
-      pypi_url:
-        description: Internal devpi/PyPI base URL
-        type: string
-        default: ''
-      resource_server_url:
-        description: Internal resource server base URL
-        type: string
-        default: ''
-      aicc_installer_url:
-        description: Optional override for AICC installer URL
-        type: string
-        default: ''
-    outputs:
-      image:
-        description: Resolved immutable container image digest
-        value: ${{ jobs.resolve-image.outputs.image }}
 
 permissions:
   contents: read
 
 jobs:
-  resolve-image:
-    name: Resolve container image digest
-    runs-on: hygon-cpu
-    timeout-minutes: 5
-    outputs:
-      image: ${{ steps.resolve.outputs.image }}
-    steps:
-      - name: Mask internal endpoints
-        env:
-          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
-          HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
-        run: |
-          for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}"; do
-            [[ -n "$val" ]] || continue
-            echo "::add-mask::$val"
-            host="${val#*://}"
-            host="${host%%/*}"
-            [[ -n "$host" ]] && echo "::add-mask::$host"
-            host_only="${host%%:*}"
-            [[ -n "$host_only" ]] && echo "::add-mask::$host_only"
-          done
-
-      - name: Pin image tag to sha256 digest
-        id: resolve
-        env:
-          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
-          SOURCE_IMAGE: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', inputs.harbor_site || vars.HARBOR_SITE) }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import hashlib
-          import os
-          import re
-          from urllib.request import HTTPRedirectHandler, Request, build_opener
-
-          registry = os.environ.get("HARBOR_SITE", "").strip()
-          image = os.environ.get("SOURCE_IMAGE", "").strip()
-          if not registry or not image:
-              raise SystemExit("HARBOR_SITE and SOURCE_IMAGE must be non-empty")
-
-          m = re.fullmatch(
-              re.escape(registry)
-              + r"/([a-z0-9._/-]+)(?::([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})|@(sha256:[0-9a-f]{64}))",
-              image,
-          )
-          if not m:
-              raise SystemExit(f"Invalid image reference for registry {registry}")
-          repo, tag, digest = m.groups()
-          if digest:
-              resolved = image
-          else:
-              manifest_types = (
-                  "application/vnd.oci.image.manifest.v1+json",
-                  "application/vnd.oci.image.index.v1+json",
-                  "application/vnd.docker.distribution.manifest.v2+json",
-                  "application/vnd.docker.distribution.manifest.list.v2+json",
-              )
-
-              class NoRedirect(HTTPRedirectHandler):
-                  def redirect_request(self, req, fp, code, msg, headers, newurl):
-                      return None
-
-              req = Request(
-                  f"http://{registry}/v2/{repo}/manifests/{tag}",
-                  headers={"Accept": ", ".join(manifest_types)},
-              )
-              with build_opener(NoRedirect()).open(req, timeout=30) as resp:
-                  body = resp.read(4 * 1024 * 1024 + 1)
-                  declared = resp.headers.get("Docker-Content-Digest")
-              computed = "sha256:" + hashlib.sha256(body).hexdigest()
-              if declared != computed:
-                  raise SystemExit("Manifest digest mismatch or missing Docker-Content-Digest")
-              resolved = f"{registry}/{repo}@{computed}"
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write(f"image={resolved}\n")
-          print(f"Resolved image digest: {resolved.split('@')[-1]}")
-          PY
-
   build-wheel:
     name: Build HCU wheel
-    needs: resolve-image
     runs-on: hygon-build
     timeout-minutes: 180
     container:
-      image: ${{ needs.resolve-image.outputs.image }}
+      image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
     defaults:
       run:
         shell: bash
     env:
-      PYPI_URL: ${{ inputs.pypi_url || vars.PYPI_URL }}
-      RESOURCE_SERVER_URL: ${{ inputs.resource_server_url || vars.RESOURCE_SERVER_URL }}
-      AICC_INSTALLER_URL: ${{ inputs.aicc_installer_url || vars.AICC_INSTALLER_URL }}
-      HCU_BUILD_IMAGE: ${{ needs.resolve-image.outputs.image }}
+      PYPI_URL: ${{ vars.PYPI_URL }}
+      RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
+      AICC_INSTALLER_URL: ${{ vars.AICC_INSTALLER_URL }}
+      HCU_BUILD_IMAGE: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
       VLLM_OMNI_VERSION_OVERRIDE: '0.33.0rc1'
       VLLM_OMNI_TARGET_DEVICE: 'hcu'
     steps:
       - name: Mask internal endpoints
         env:
-          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
+          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
           HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
         run: |
           for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}" "${PYPI_URL:-}" "${RESOURCE_SERVER_URL:-}" "${AICC_INSTALLER_URL:-}"; do
@@ -257,11 +157,10 @@ jobs:
 
   hcu-runtime-check:
     name: HCU runtime preflight
-    needs: resolve-image
     runs-on: hygon-bw1100-2card
     timeout-minutes: 30
     container:
-      image: ${{ needs.resolve-image.outputs.image }}
+      image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
     defaults:
       run:
         shell: bash
@@ -271,7 +170,7 @@ jobs:
     steps:
       - name: Mask internal endpoints
         env:
-          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
+          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
           HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
         run: |
           for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}"; do
@@ -323,16 +222,16 @@ jobs:
 
   qwen3-omni-asr:
     name: Qwen3-Omni ASR (WenetSpeech)
-    needs: [resolve-image, build-wheel, hcu-runtime-check]
+    needs: [build-wheel, hcu-runtime-check]
     runs-on: hygon-bw1100-2card
     timeout-minutes: 2880
     container:
-      image: ${{ needs.resolve-image.outputs.image }}
+      image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm:0.33.0-latest', vars.HARBOR_SITE) }}
     defaults:
       run:
         shell: bash
     env:
-      PYPI_URL: ${{ inputs.pypi_url || vars.PYPI_URL }}
+      PYPI_URL: ${{ vars.PYPI_URL }}
       CI_PROJECT_DIR: ${{ github.workspace }}
       CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       VLLM_ROCM_USE_AITER_MOE: '1'
@@ -349,7 +248,7 @@ jobs:
     steps:
       - name: Mask internal endpoints
         env:
-          HARBOR_SITE: ${{ inputs.harbor_site || vars.HARBOR_SITE }}
+          HARBOR_SITE: ${{ vars.HARBOR_SITE }}
           HCU_CI_IMAGE_V033: ${{ vars.HCU_CI_IMAGE_V033 }}
         run: |
           for val in "${HARBOR_SITE:-}" "${HCU_CI_IMAGE_V033:-}" "${PYPI_URL:-}"; do
