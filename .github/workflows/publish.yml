@@ -30,5 +30,7 @@ jobs:
       pull-requests: read
       checks: read
     uses: ./.github/workflows/_publish.yml
+    with:
+      image: ${{ needs.build-and-test.outputs.image }}
     secrets:
       PYPI_PASSWORD: ${{ secrets.PYPI_PASSWORD }}
