@@ -1,35 +1,54 @@
 # HCU wheel CI for Omni 0.33
 
-The GitLab pipeline builds the current checkout on a DTK 26.10 / vLLM 0.33
-base image. It checks the wheel version, metadata, archive integrity and runtime
-package data, then saves the repaired wheel and build environment as artifacts.
-A separate test job installs that wheel and runs the complete WenetSpeech
-TEST_NET (24,774 samples) and TEST_MEETING (8,370 samples) ASR benchmarks on
-Qwen3-Omni with two HCU devices. Both splits must be complete and within the
-configured CER thresholds before the publish job can run.
+GitHub Actions builds the current checkout with DTK 26.10 and vLLM 0.33,
+checks the wheel metadata and runtime package data, repairs the wheel, and
+records the build environment and checksums. A separate HCU job installs that
+exact artifact and runs WenetSpeech TEST_NET (24,774 samples) and TEST_MEETING
+(8,370 samples) on Qwen3-Omni with two HCU devices. Both splits must complete
+within the configured CER thresholds before publication can run.
 
-- Merge requests targeting `dev_base_v0.33.0rc1`: build and run ASR tests.
-- Pushes to `dev_base_v0.33.0rc1`: build, test and publish a nightly wheel.
-- Scheduled pipelines targeting that branch: the same build and publish flow.
-  Configure the schedule in GitLab; YAML alone does not create a schedule.
-- Run pipeline in the GitLab UI on the target branch or `gcy/ci-omni-033`:
-  build and run ASR tests. On the target branch, publishing is a separate
-  manual job. Merge-request pipelines never publish.
+## Workflows and runners
 
-CIUpload is upgraded from the internal index on every job. Publishing uses the
-project's masked `devpi_nightly_password` variable and `DEVPI_URL` at
-`http://12.12.12.201:9929/`. The DTK package basename selects the DTK 2610 index.
-The runner must have the `nmz` tag and be able to pull `HCU_BUILD_IMAGE`.
+- PRs targeting `dev/v0.33.0.rc1` use `.github/workflows/ci.yml`. A maintainer
+  applies `ready-hcu` to approve the current PR revision. The workflow merges
+  that revision into its base before building; PR validation does not publish.
+- `.github/workflows/_build-test-wheel.yml` is the shared build and test workflow.
+  Build jobs use `hygon-build`; runtime and ASR jobs use `hygon-bw1100-2card`.
+- `.github/workflows/publish.yml` handles target-branch pushes, manual dispatch,
+  and the scheduled event. GitHub runs scheduled workflows from the default
+  branch; publication is additionally restricted to `dev/v0.33.0.rc1`. A cron
+  entry alone does not establish a working nightly schedule for this branch.
+- `.github/workflows/quality-gate.yml` runs the separate PR quality checks.
 
-For a manual wheel build in the same Python + DTK + torch + aicc environment:
+Configure `HCU_CI_IMAGE_V033` with the approved image reference. The current
+fallback is `${HARBOR_SITE}/hcu/base_env/vllm:0.33.0-latest`; retain the resolved
+image digest with delivery evidence rather than treating this mutable tag as
+an immutable build input. The build records Python, torch, vLLM, HCU packages,
+DTK, and the source revision. The test preserves the recorded package versions.
+
+Build and test need the repository/organization variables `HARBOR_SITE`,
+`PYPI_URL`, and `AICC_INSTALLER_URL` (or `RESOURCE_SERVER_URL` for its fallback).
+Publication additionally needs the `PYPI_PASSWORD` secret. Do not put credentials
+in source files. Dataset/model mounts and HCU device access must be configured
+on the runners. See [ASR CI](qwen3_omni_accuracy/README.md) for runtime inputs.
+
+Legacy GitLab branch names and variables are not the GitHub Actions contract.
+Any remaining GitLab pipeline must be explicitly retired or separately
+maintained by CI operations; this documentation does not disable external jobs.
+
+## Manual build
+
+In an existing compatible Python, DTK, torch, vLLM, and aicc environment:
 
 ```bash
 VLLM_OMNI_VERSION_OVERRIDE=0.33.0rc1 bash build_hcu_wheel.sh
 ```
 
-The build helper installs packaging tools only. It does not install Omni's
-runtime dependencies or replace the base image's torch, vLLM or HCU plugin.
-The wheel is built with `VLLM_OMNI_TARGET_DEVICE=hcu`, which selects the DTK
-ONNX Runtime in `requirements/hcu.txt`; upstream ROCm requirements are unchanged.
-The test job constrains torch, vLLM and HCU packages to their base-image versions.
-See [ASR CI](qwen3_omni_accuracy/README.md) for datasets and quality gates.
+The helper installs packaging tools only. It does not install Omni's runtime
+dependencies or replace the base image's torch, vLLM, or HCU plugin. The HCU
+requirements select `onnxruntime==1.22.2`, allowing DTK local-version suffixes
+without pinning one build suffix; upstream ROCm requirements remain unchanged.
+The version requirement alone does not verify the runtime provider or backend.
+Record the actual wheel origin, version, checksum, and backend validation for
+the delivered environment. Build scripts and CI configuration are not evidence
+that a full model evaluation or an external release has already passed.
