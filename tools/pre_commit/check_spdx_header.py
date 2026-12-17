@@ -1,31 +1,28 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Require SPDX license headers on source files.
 
-Ported from vllm/tools/pre_commit/check_spdx_header.py. The copyright line
-uses the vLLM-Omni project name rather than upstream vLLM. Shell scripts
-(``.sh``) are included so wrappers such as ``shellcheck.sh`` cannot keep a
-stale upstream copyright that Python/Rust/proto files would have rewritten.
-``.pyi`` stubs use the same ``#`` header style as ``.py``.
+Preserve declared SPDX copyright holders and existing dated copyright notices,
+including the HYGON template. Missing declarations are reported without
+editing files: their license and ownership must be verified before adding them.
+An accepted header is not proof of provenance or permission to redistribute.
 """
 
+import re
 import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-# Older files still carry the upstream vLLM copyright line. Treat it as stale
-# and rewrite it to the Omni line instead of inserting a duplicate header.
-LEGACY_COPYRIGHT_TEXT = "SPDX-FileCopyrightText: Copyright contributors to the vLLM project"
-
 
 @dataclass(frozen=True)
 class HeaderStyle:
-    """Comment syntax and preamble handling for an SPDX header."""
+    """Comment syntax for an SPDX header."""
 
     comment_prefix: str
-    preserve_shebang: bool = False
 
 
 class SPDXStatus(Enum):
@@ -39,11 +36,11 @@ class SPDXStatus(Enum):
 
 
 LICENSE_TEXT = "SPDX-License-Identifier: Apache-2.0"
-COPYRIGHT_TEXT = "SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project"
+COPYRIGHT_PATTERN = re.compile(r"Copyright(?:\s+(?:\(c\)|©))?\s+[0-9]{4}(?:\s*[-,]\s*[0-9]{4})*\s+\S.*", re.IGNORECASE)
 FILE_STYLES = {
-    ".py": HeaderStyle("#", preserve_shebang=True),
+    ".py": HeaderStyle("#"),
     ".pyi": HeaderStyle("#"),
-    ".sh": HeaderStyle("#", preserve_shebang=True),
+    ".sh": HeaderStyle("#"),
     ".rs": HeaderStyle("//"),
     ".proto": HeaderStyle("//"),
 }
@@ -58,29 +55,23 @@ def file_style(file_path):
         raise ValueError(f"Unsupported file type: {file_path}") from None
 
 
-def spdx_header(style):
-    """Return the SPDX header for a file style."""
-    license_line = f"{style.comment_prefix} {LICENSE_TEXT}"
-    copyright_line = f"{style.comment_prefix} {COPYRIGHT_TEXT}"
-    return license_line, copyright_line
-
-
-def legacy_copyright_line(style):
-    """Return the stale upstream vLLM copyright line for a file style."""
-    return f"{style.comment_prefix} {LEGACY_COPYRIGHT_TEXT}"
-
-
-def header_insertion_index(style, lines):
-    """Return the line index where a missing header should be inserted."""
-    if style.preserve_shebang and lines and lines[0].startswith("#!"):
-        return 1
-    return 0
+def is_copyright_line(line, style):
+    """Recognize declarations without inferring or changing their owner."""
+    prefix = f"{style.comment_prefix} "
+    if not line.startswith(prefix):
+        return False
+    declaration = line[len(prefix) :]
+    spdx_prefix = "SPDX-FileCopyrightText:"
+    if declaration.startswith(spdx_prefix):
+        holder = declaration[len(spdx_prefix) :].strip()
+        return bool(holder) and holder not in {"NONE", "NOASSERTION"}
+    return COPYRIGHT_PATTERN.fullmatch(declaration) is not None
 
 
 def check_spdx_header_status(file_path):
     """Check SPDX header status of the file"""
     style = file_style(file_path)
-    license_line, copyright_line = spdx_header(style)
+    license_line = f"{style.comment_prefix} {LICENSE_TEXT}"
     with open(file_path, encoding="UTF-8") as file:
         lines = file.readlines()
     if not lines:
@@ -95,14 +86,14 @@ def check_spdx_header_status(file_path):
         line = raw_line.strip()
         if line == license_line:
             has_license = True
-        elif line == copyright_line:
+        elif is_copyright_line(line, style):
             has_copyright = True
 
     # Determine status based on what we found
     if has_license and has_copyright:
         return SPDXStatus.COMPLETE
     elif has_license and not has_copyright:
-        # Only has license line (or a stale vLLM copyright line)
+        # Only has license line
         return SPDXStatus.MISSING_COPYRIGHT
     elif not has_license and has_copyright:
         # Only has copyright line
@@ -110,55 +101,6 @@ def check_spdx_header_status(file_path):
     else:
         # Completely missing both lines
         return SPDXStatus.MISSING_BOTH
-
-
-def add_header(file_path, status):
-    """Add or supplement SPDX header based on status"""
-    style = file_style(file_path)
-    license_line, copyright_line = spdx_header(style)
-    stale_copyright_line = legacy_copyright_line(style)
-    full_spdx_header = f"{license_line}\n{copyright_line}"
-    with open(file_path, "r+", encoding="UTF-8") as file:
-        lines = file.readlines()
-        file.seek(0, 0)
-        file.truncate()
-
-        if status == SPDXStatus.MISSING_BOTH:
-            # Completely missing, add complete header
-            insertion_index = header_insertion_index(style, lines)
-            file.writelines(lines[:insertion_index])
-            file.write(full_spdx_header + "\n")
-            remaining_lines = lines[insertion_index:]
-            if remaining_lines and remaining_lines[0].strip():
-                file.write("\n")
-            file.writelines(remaining_lines)
-
-        elif status == SPDXStatus.MISSING_COPYRIGHT:
-            # Only has license line, need to add copyright line.
-            # Rewrite a stale upstream vLLM copyright line in place.
-            replaced = False
-            for i, line in enumerate(lines):
-                if line.strip() == stale_copyright_line:
-                    lines[i] = f"{copyright_line}\n"
-                    replaced = True
-                    break
-            if not replaced:
-                for i, line in enumerate(lines):
-                    if line.strip() == license_line:
-                        lines.insert(i + 1, f"{copyright_line}\n")
-                        break
-
-            file.writelines(lines)
-
-        elif status == SPDXStatus.MISSING_LICENSE:
-            # Only has copyright line, need to add license line
-            # Find the copyright line and add license line before it
-            for i, line in enumerate(lines):
-                if line.strip() == copyright_line:
-                    # Insert license line before copyright line
-                    lines.insert(i, f"{license_line}\n")
-                    break
-            file.writelines(lines)
 
 
 def main():
@@ -181,25 +123,19 @@ def main():
         else:
             continue
 
-    # Collect all files that need fixing
-    all_files_to_fix = files_missing_both + files_missing_copyright + files_missing_license
-    if all_files_to_fix:
-        print("The following files are missing the SPDX header:")
-        if files_missing_both:
-            for file_path in files_missing_both:
-                print(f"  {file_path}")
-                add_header(file_path, SPDXStatus.MISSING_BOTH)
+    missing_headers = files_missing_both + files_missing_copyright + files_missing_license
+    if missing_headers:
+        print("Missing header declarations (files were not modified):")
+        for description, paths in (
+            ("license and copyright", files_missing_both),
+            ("copyright", files_missing_copyright),
+            ("license", files_missing_license),
+        ):
+            for file_path in paths:
+                print(f"  {file_path}: missing {description}")
+        print("Verify provenance and preserve existing notices before adding declarations.")
 
-        if files_missing_copyright:
-            for file_path in files_missing_copyright:
-                print(f"  {file_path}")
-                add_header(file_path, SPDXStatus.MISSING_COPYRIGHT)
-        if files_missing_license:
-            for file_path in files_missing_license:
-                print(f"  {file_path}")
-                add_header(file_path, SPDXStatus.MISSING_LICENSE)
-
-    sys.exit(1 if all_files_to_fix else 0)
+    sys.exit(1 if missing_headers else 0)
 
 
 if __name__ == "__main__":
