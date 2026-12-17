@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 """Test cleanup helpers (device memory, distributed state, and memory monitoring).
 
@@ -210,11 +211,11 @@ def _print_device_processes() -> None:
         # cannot reap it, causing this diagnostic hook to hang the entire test.
         # rocm-smi provides the information needed here without that ioctl.
         _run_smi(
-            "AMD GPU Information (rocm-smi)",
+            "ROCm Device Information (rocm-smi)",
             ["rocm-smi", "--showuse", "--showmeminfo", "vram"],
             60,
         )
-        _run_smi("Detailed AMD GPU Processes (rocm-smi)", ["rocm-smi", "--showpids"], 100, timeout=3)
+        _run_smi("Detailed ROCm Device Processes (rocm-smi)", ["rocm-smi", "--showpids"], 100, timeout=3)
     elif current_omni_platform.is_xpu():
         _run_smi("Intel XPU Information (xpu-smi discovery)", ["xpu-smi", "discovery"], 40)
     elif current_omni_platform.is_musa():

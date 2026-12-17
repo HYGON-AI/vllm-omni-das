@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 # ruff: noqa: N803
 
@@ -776,9 +777,7 @@ def main(args: argparse.Namespace):
 
     if not current_platform.is_cuda():
         raise NotImplementedError(
-            "Non-CUDA environment detected!"
-            "This benchmark script has not been fully tested on"
-            "AMD GPUs and may produce errors or suboptimal results."
+            "This benchmark currently supports CUDA platforms only; detected a non-CUDA platform."
         )
 
     # ---- 1. Extract model shapes ----
