@@ -14,6 +14,31 @@ Easy, fast, and cheap omni-modality model serving for everyone
 
 ---
 
+## Hygon HCU Adaptation
+
+```text
+Upstream: https://github.com/vllm-project/vllm-omni
+Branch: main
+Tag: v0.33.0rc1
+Commit: 4b63581cf6527dc5c964558650e996c0a36e027a
+Upstream license: Apache-2.0
+Modified by Hygon Information Technology Co., Ltd.
+```
+
+This development branch includes Hygon HCU build and dependency routing,
+GitHub Actions integration, Qwen3-Omni ASR evaluation tooling, and platform
+compatibility changes. These changes do not imply that all upstream models or
+deployment configurations have been validated on HCU. See [HCU CI](ci/README.hcu.md)
+for the build and validation workflow.
+
+Upstream and third-party copyright and license notices remain applicable.
+Before external delivery, review the source, wheel, container, and weights in
+scope, including the retained NVIDIA non-commercial notice in
+[Kandinsky6 audio](vllm_omni/diffusion/models/kandinsky6/modeling_kandinsky6_audio.py)
+and the weight conditions in
+[Video Depth Anything](vllm_omni/diffusion/models/video_depth_anything/checkpoints.py).
+This adaptation notice does not establish authorization for those components.
+
 *Latest News* 🔥
 
 - [2026/10] We released [0.32.0](https://github.com/vllm-project/vllm-omni/releases/tag/v0.32.0), aligned with vLLM 0.32.0, featuring optional Ray-based multi-node inference, session-aware full-duplex serving, server VAD for turn-based realtime requests, and expanded image, music, and speech generation with YuE2-3B, Qwen-Image-2.1, Kandinsky6, MOSS-Image, and TaoMate-H3. See the release notes for compatibility changes and installation instructions.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 
 # Package the current checkout; runtime/model dependencies are not build inputs.
 set -euo pipefail
