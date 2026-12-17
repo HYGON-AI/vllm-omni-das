@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 -r common.txt
 # DTK 26.10 provider; upstream onnxruntime-rocm targets a different runtime.
-onnxruntime==1.22.2+das.opt1.dtk2610
+onnxruntime==1.22.2
