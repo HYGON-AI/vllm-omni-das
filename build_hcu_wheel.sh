@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 # Build the vLLM-Omni HCU wheel in an existing DTK/PyTorch environment.
 set -euo pipefail
 

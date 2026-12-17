@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """CPU-only tests for CI failure gates and the shared sampling/scoring manifest."""
 
 import json

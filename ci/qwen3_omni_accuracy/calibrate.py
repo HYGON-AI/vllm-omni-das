@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Run three independent repetitions per split; record a baseline, never update CI gates."""
 
 import argparse

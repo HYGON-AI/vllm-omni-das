@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Fail before inference if the runtime differs from the wheel's build stack."""
 
 import importlib.metadata
