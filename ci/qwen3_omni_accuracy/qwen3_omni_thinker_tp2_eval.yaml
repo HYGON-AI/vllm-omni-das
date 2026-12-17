@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 # Qwen3-Omni thinker-only ASR deployment on two HCU devices.
 # Pass through the 0.33 Omni deploy_config API.
 pipeline: qwen3_omni_moe_thinker_only

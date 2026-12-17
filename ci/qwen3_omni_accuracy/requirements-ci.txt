@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 # Streaming the multi-GB WenetSpeech metadata; audio/model deps live in the image.
 ijson==3.4.0
 librosa>=0.10,<0.12
