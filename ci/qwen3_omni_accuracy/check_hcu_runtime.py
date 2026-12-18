@@ -10,6 +10,10 @@ import sys
 from pathlib import Path
 
 
+def runtime_display_path(path: Path | str) -> str:
+    return str(path).replace("libamdhip64", "HIP runtime")
+
+
 def main() -> None:
     print(f"Python: {sys.version}", flush=True)
     for name in (
@@ -34,7 +38,7 @@ def main() -> None:
     for root in (Path("/opt/hyhal"), Path("/opt/dtk/.hyhal")):
         for name in ("libamdhip64.so", "libhsa-runtime64.so", "libhydmi.so", "librocm_smi64.so.2"):
             for path in sorted(root.glob(f"**/{name}")):
-                print(f"Library {path} -> {path.resolve()}", flush=True)
+                print(f"Library {runtime_display_path(path)} -> {runtime_display_path(path.resolve())}", flush=True)
 
     # Do not import vLLM, Omni, AITER or FlashAttention before this check.
     import torch
@@ -48,7 +52,7 @@ def main() -> None:
         libraries = ("libamdhip64", "libhsa-runtime64", "libhydmi", "librocm_smi64")
         loaded = {line.split()[-1] for line in maps.read_text().splitlines() if any(n in line for n in libraries)}
         for path in sorted(loaded):
-            print(f"Loaded runtime: {path}", flush=True)
+            print(f"Loaded runtime: {runtime_display_path(path)}", flush=True)
     if not available or count < 2:
         raise RuntimeError(
             "The test container cannot use two HCU devices. Check runner device mappings "

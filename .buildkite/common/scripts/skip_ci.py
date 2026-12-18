@@ -549,7 +549,7 @@ def main() -> int:
         "gate",
         help="exit 0 when bootstrap should stop (skip-all or PLATFORM/LEVEL disabled); logs once",
     )
-    gate_parser.add_argument("platform", help="cuda, amd, intel, or npu")
+    gate_parser.add_argument("platform", help="platform identifier from the upstream CI configuration")
     gate_parser.add_argument("level", choices=("l2", "l3"), help="test level")
 
     args = parser.parse_args()

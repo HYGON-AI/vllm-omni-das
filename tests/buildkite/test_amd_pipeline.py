@@ -4135,7 +4135,7 @@ def _rendered_ready_step(label: str) -> dict:
     """Render READY and return the leaf whose label ends with ``label``."""
     minijinja = _minijinja_bin()
     if minijinja is None:
-        pytest.skip("minijinja-cli is required to render the AMD READY pipeline")
+        pytest.skip("minijinja-cli is required to render the upstream GPU READY pipeline")
     assert minijinja is not None
     result = subprocess.run(
         [

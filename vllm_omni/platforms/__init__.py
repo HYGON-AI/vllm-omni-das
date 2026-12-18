@@ -56,8 +56,8 @@ def rocm_omni_platform_plugin() -> str | None:
                 logger.debug("ROCm OmniPlatform is not available because no GPU is found.")
         finally:
             amdsmi.amdsmi_shut_down()
-    except Exception as e:
-        logger.debug("ROCm OmniPlatform is not available because: %s", str(e))
+    except Exception:
+        logger.debug("ROCm OmniPlatform probe failed; check runtime management bindings and device access.")
 
     return "vllm_omni.platforms.rocm.platform.RocmOmniPlatform" if is_rocm else None
 

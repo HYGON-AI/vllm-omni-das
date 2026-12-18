@@ -177,7 +177,9 @@ class MoriTransferEngineConnector(OmniConnectorBase):
         # direct links; see ``mori.io.XgmiBackendConfig``.
         backend_type_cfg = str(config.get("backend_type", "rdma")).lower()
         if backend_type_cfg not in _SUPPORTED_BACKENDS:
-            raise ValueError(f"Invalid backend_type={backend_type_cfg!r}. Supported: {list(_SUPPORTED_BACKENDS)}.")
+            raise ValueError(
+                "Invalid backend_type. Expected an RDMA or device-to-device backend; check connector config."
+            )
         self.backend_type = backend_type_cfg
 
         # ---- RDMA device (RDMA backend only) ----
@@ -190,18 +192,15 @@ class MoriTransferEngineConnector(OmniConnectorBase):
                     self.device_name = env_dev
                     logger.info(f"Using MORI_RDMA_DEVICES from env: {self.device_name}")
         elif config.get("device_name"):
-            logger.warning(
-                "device_name=%r is ignored for backend_type='xgmi' (XGMI does not use an RDMA NIC).",
-                config.get("device_name"),
-            )
+            logger.warning("device_name is ignored for the device-to-device backend (no RDMA NIC is used).")
 
         # ---- Pool config ----
         self.pool_size = config.get("memory_pool_size", 1024**3)
         self.pool_device = config.get("memory_pool_device", "cpu")
         if self.backend_type == "xgmi" and self.pool_device == "cpu":
             raise ValueError(
-                "backend_type='xgmi' requires memory_pool_device='cuda': "
-                "XGMI is a GPU-to-GPU fabric and cannot address CPU memory."
+                "The device-to-device backend requires memory_pool_device='cuda': "
+                "the GPU-to-GPU fabric cannot address CPU memory."
             )
 
         # ---- Sender info (receiver uses this when metadata=None) ----
@@ -235,7 +234,9 @@ class MoriTransferEngineConnector(OmniConnectorBase):
             xgmi_cfg.num_streams = config.get("xgmi_num_streams", 64)
             xgmi_cfg.num_events = config.get("xgmi_num_events", 64)
             self.engine.create_backend(BackendType.XGMI, xgmi_cfg)
-            logger.info(f"Mori backend: XGMI (num_streams={xgmi_cfg.num_streams}, num_events={xgmi_cfg.num_events})")
+            logger.info(
+                f"Mori backend: device-to-device (num_streams={xgmi_cfg.num_streams}, num_events={xgmi_cfg.num_events})"
+            )
         else:  # rdma
             qp_per_transfer = config.get("qp_per_transfer", 1)
             post_batch_size = config.get("post_batch_size", -1)
@@ -258,9 +259,8 @@ class MoriTransferEngineConnector(OmniConnectorBase):
         logger.info(f"Mori IOEngine ready: key={self.engine_key} at {self.engine_desc.host}:{self.engine_desc.port}")
 
         # ---- Pool allocation & Mori memory registration ----
-        logger.info(
-            f"Allocating {self.backend_type.upper()} pool: {self.pool_size / 1024**2:.2f} MB on {self.pool_device}"
-        )
+        pool_label = "device-to-device" if self.backend_type == "xgmi" else "RDMA"
+        logger.info(f"Allocating {pool_label} pool: {self.pool_size / 1024**2:.2f} MB on {self.pool_device}")
         try:
             if self.pool_device == "cpu":
                 self.pool = torch.empty(self.pool_size, dtype=torch.uint8).pin_memory()
