@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 import torch
 from vllm import envs
@@ -79,7 +80,7 @@ class RocmOmniPlatform(OmniPlatform, RocmPlatform):
     ) -> str:
         """Get the diffusion attention backend class path for ROCm platform.
 
-        ROCm supports FLASH_ATTN via the aiter library, and SDPA as fallback.
+        Prefer AITER or local FlashAttention 2, falling back to SDPA.
 
         Args:
             selected_backend: User-selected backend name (e.g., "FLASH_ATTN",
@@ -90,16 +91,6 @@ class RocmOmniPlatform(OmniPlatform, RocmPlatform):
         Returns:
             Fully qualified class path of the selected backend.
         """
-        from vllm._aiter_ops import is_aiter_found_and_supported
-
-        # Check if aiter is available for Flash Attention support
-        # aiter currently only is supported on gfx942 and gfx950
-        # https://github.com/vllm-project/vllm/blob/main/vllm/_aiter_ops.py
-        compute_capability = torch.cuda.get_device_capability()
-        major, minor = compute_capability
-        capability = major * 10 + minor
-        aiter_supported = is_aiter_found_and_supported() and 90 < capability < 100
-
         if selected_backend is not None:
             backend_upper = selected_backend.upper()
             cls.validate_diffusion_attn_backend(backend_upper)
@@ -111,24 +102,16 @@ class RocmOmniPlatform(OmniPlatform, RocmPlatform):
                 )
                 backend_upper = "FLASH_ATTN"
 
-            if backend_upper == "FLASH_ATTN" and not aiter_supported:
-                logger.warning(
-                    "Flash Attention requires `aiter` library which is only supported "
-                    "on gfx942 and gfx950. Falling back to TORCH_SDPA backend."
-                )
-                logger.debug("Defaulting to diffusion attention backend SDPA")
-                return DiffusionAttentionBackendEnum.TORCH_SDPA.get_path()
-            backend = DiffusionAttentionBackendEnum[backend_upper]
-            logger.debug("Using diffusion attention backend '%s'", backend_upper)
-            return backend.get_path()
+            if backend_upper != "FLASH_ATTN":
+                return DiffusionAttentionBackendEnum[backend_upper].get_path()
 
-        # Choose to enable Flash Attention by default on ROCm
-        # whenever possible as it is the fastest backend
-        if aiter_supported:
-            logger.debug("Defaulting to diffusion attention backend FLASH_ATTN")
+        from vllm_omni.diffusion.attention.backends.utils.fa import HAS_FLASH_ATTN
+
+        if HAS_FLASH_ATTN:
             return DiffusionAttentionBackendEnum.FLASH_ATTN.get_path()
 
-        logger.debug("Defaulting to diffusion attention backend SDPA")
+        if selected_backend is not None:
+            logger.warning("Neither AITER nor FlashAttention 2 is available. Falling back to TORCH_SDPA.")
         return DiffusionAttentionBackendEnum.TORCH_SDPA.get_path()
 
     @classmethod
