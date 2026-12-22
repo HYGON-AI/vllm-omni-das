@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 # Copyright 2025 The Fairseq Authors and the HuggingFace Inc. team. All rights reserved.
 #
@@ -91,6 +92,17 @@ def is_flash_attn_4_available() -> bool:
         return False
 
 
+def _bind_flash_attn_2() -> tuple[FlashAttnFn | None, FlashAttnFn | None]:
+    try:
+        from flash_attn import flash_attn_func, flash_attn_varlen_func
+    except ImportError:
+        try:
+            from flash_attn.flash_attn_interface import flash_attn_func, flash_attn_varlen_func
+        except ImportError:
+            return None, None
+    return flash_attn_func, flash_attn_varlen_func
+
+
 # Flash Attention implementation discovery. All candidates implement the same
 # logical FLASH_ATTN backend; this never substitutes SDPA at runtime.
 # Bind via aliases so mypy does not treat each candidate import as a redefinition.
@@ -118,6 +130,8 @@ if current_omni_platform.is_rocm():
             IS_AITER = True
     except (ImportError, ModuleNotFoundError):
         pass
+    if not IS_AITER:
+        flash_attn_func, flash_attn_varlen_func = _bind_flash_attn_2()
 elif current_omni_platform.is_xpu():
     try:
         from vllm._xpu_ops import xpu_ops  # noqa: F401
@@ -184,24 +198,7 @@ else:
 
         # Candidate 4: FA2 from the flash-attn package (multiple import paths).
         if flash_attn_varlen_func is None:
-            try:
-                from flash_attn import flash_attn_func as _fa_func
-                from flash_attn import flash_attn_varlen_func as _fa_varlen
-
-                flash_attn_func = _fa_func
-                flash_attn_varlen_func = _fa_varlen
-            except (ImportError, ModuleNotFoundError):
-                pass
-
-        if flash_attn_varlen_func is None:
-            try:
-                from flash_attn.flash_attn_interface import flash_attn_func as _fa_func
-                from flash_attn.flash_attn_interface import flash_attn_varlen_func as _fa_varlen
-
-                flash_attn_func = _fa_func
-                flash_attn_varlen_func = _fa_varlen
-            except (ImportError, ModuleNotFoundError):
-                pass
+            flash_attn_func, flash_attn_varlen_func = _bind_flash_attn_2()
 
 
 # If no FA backend available, SDPA backend will be selected at the platform level

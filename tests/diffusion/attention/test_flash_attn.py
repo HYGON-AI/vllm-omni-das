@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 """
 Test script for FlashAttention backend with padding handling.
@@ -9,6 +11,7 @@ This script tests two main scenarios:
 2. Case 2: Comparing FlashAttention and SDPA backends for batch_size=2 with padding
 """
 
+import runpy
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -30,6 +33,28 @@ pytestmark = [pytest.mark.core_model, pytest.mark.diffusion]
 is_gpu = current_omni_platform.is_cuda_alike() or current_omni_platform.is_xpu()
 HAS_FLASH_ATTN = fa.HAS_FLASH_ATTN
 flash_attn_func = fa.flash_attn_func  # noqa: N813
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize("backend", ["aiter", "package", "interface", "none"])
+def test_rocm_flash_attn_discovery(monkeypatch, backend):
+    def provider():
+        return SimpleNamespace(flash_attn_func=object(), flash_attn_varlen_func=object())
+
+    aiter, package, interface = provider(), provider(), provider()
+    monkeypatch.setattr(current_omni_platform, "is_rocm", lambda: True)
+    ops = SimpleNamespace(is_aiter_found_and_supported=lambda: backend == "aiter")
+    monkeypatch.setitem(sys.modules, "vllm._aiter_ops", ops)
+    monkeypatch.setitem(sys.modules, "aiter", aiter)
+    monkeypatch.setitem(sys.modules, "flash_attn", package if backend in ("aiter", "package") else None)
+    monkeypatch.setitem(sys.modules, "flash_attn.flash_attn_interface", interface if backend != "none" else None)
+
+    result = runpy.run_path(fa.__file__)
+    expected = {"aiter": aiter, "package": package, "interface": interface}.get(backend)
+    assert result["IS_AITER"] == (backend == "aiter")
+    assert result["HAS_FLASH_ATTN"] == (expected is not None)
+    assert result["flash_attn_func"] is getattr(expected, "flash_attn_func", None)
+    assert result["flash_attn_varlen_func"] is getattr(expected, "flash_attn_varlen_func", None)
 
 
 @pytest.mark.parametrize(
