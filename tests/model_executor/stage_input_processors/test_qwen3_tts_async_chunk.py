@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 from collections import defaultdict
 from types import SimpleNamespace
@@ -127,6 +129,30 @@ def _tm(
         request_payload={},
         connector=SimpleNamespace(config={"extra": extra}),
     )
+
+
+def test_stream_only_ramp_keeps_blocking_requests_on_steady_windows():
+    tm = _tm(chunk_ramp=[2, 8, 25], initial_chunk_frames=1, left_context=0)
+    tm.connector.config["extra"]["codec_chunk_ramp_stream_only"] = True
+
+    def emit(rid, count, stream, finished=False):
+        request = _req(rid, finished=finished, non_streaming_mode=True)
+        request.additional_information.entries["stream"] = SimpleNamespace(list_data=[stream])
+        tm.code_prompt_token_ids[rid] = [_FRAME[:] for _ in range(count)]
+        return talker2code2wav_async_chunk(
+            transfer_manager=tm,
+            multimodal_output={"codes": {"audio": torch.zeros((0,))}},
+            request=request,
+            is_finished=finished,
+        )
+
+    assert emit("blocking", 2, False) is None
+    assert emit("streaming", 2, True).codes.audio.numel() == 2 * _Q
+    assert _call(tm, "offline", n_frames=2).codes.audio.numel() == 2 * _Q
+    assert emit("blocking", 25, False).codes.audio.numel() == 25 * _Q
+    assert emit("blocking", 28, False, finished=True).codes.audio.numel() == 3 * _Q
+    tm.connector.config["extra"]["codec_chunk_ramp_stream_only"] = False
+    assert emit("default", 2, False).codes.audio.numel() == 2 * _Q
 
 
 def _call(tm, rid, *, n_frames, finished=False, req_ic=None):

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Qwen3-TTS serving adapter."""
 
 import math
@@ -585,6 +586,7 @@ class Qwen3TTSAdapter(ARTTSAdapter):
             )
             request = request.model_copy(update={"voice": None})
         tts_params = self._build_tts_params(request)
+        tts_params["stream"] = [request.is_streaming()]
         # Resolve ref_audio (explicit or auto-set for uploaded voices) to the
         # decoded waveform so the model doesn't re-decode base64.
         ref_audio_source = request.ref_audio

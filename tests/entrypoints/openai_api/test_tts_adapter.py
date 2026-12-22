@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Unit tests for the TTS serving adapter registry (RFC #4327).
 
 Pure-Python registry/resolution logic; no model or GPU resources are loaded.
@@ -808,7 +809,8 @@ def test_qwen3_tts_metadata():
     assert issubclass(Qwen3TTSAdapter, ARTTSAdapter)
 
 
-def test_qwen3_tts_build_constructs_prepared_request():
+@pytest.mark.parametrize("stream_format", [None, "sse", "audio"])
+def test_qwen3_tts_build_constructs_prepared_request(stream_format):
     server = SimpleNamespace(_tts_executor=None, _tts_tokenizer=None, uploaded_speakers={})
     engine_client = SimpleNamespace(model_config=SimpleNamespace())
     adapter = Qwen3TTSAdapter(SimpleNamespace(server=server, engine_client=engine_client))
@@ -821,13 +823,14 @@ def test_qwen3_tts_build_constructs_prepared_request():
         return 3
 
     adapter._estimate_prompt_len_async = estimate_prompt_len
-    request = OpenAICreateSpeechRequest(input="hello")
+    request = OpenAICreateSpeechRequest(input="hello", response_format="pcm", stream_format=stream_format)
 
     prepared = asyncio.run(adapter.build(request, [], False))
 
     assert prepared.prompt["prompt_token_ids"] == [1, 1, 1]
     assert prepared.prompt["additional_information"] is prepared.tts_params
     assert prepared.tts_params["text"] == ["hello"]
+    assert prepared.tts_params["stream"] == [stream_format is not None]
     assert prepared.tts_params["speaker"] == ["vivian"]
     assert prepared.model_type == "CustomVoice"
 
