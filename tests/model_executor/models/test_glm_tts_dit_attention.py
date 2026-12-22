@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Attention dtype routing for GLM-TTS's float32 DiT stage."""
 
 from __future__ import annotations
@@ -112,6 +113,14 @@ def test_explicit_backend_remains_authoritative(backend_name, fake_attention):
     expected_hidden = torch.full((batch_size, seq_len, attention.inner_dim), 7, dtype=x.dtype)
     torch.testing.assert_close(actual, attention.to_out(expected_hidden))
     assert attention.attn.calls == 1
+
+
+def test_noncontiguous_attention_output(fake_attention, monkeypatch):
+    attention = _build_attention(backend_name="TORCH_SDPA", explicit=False)
+    output = torch.randn(2, 2, 5, 8).transpose(1, 2)
+    monkeypatch.setattr(attention.attn, "forward", lambda *args, **kwargs: output)
+    actual = attention(torch.randn(2, 5, 16))
+    torch.testing.assert_close(actual, attention.to_out(output.contiguous().view(2, 5, 16)))
 
 
 def test_float32_keeps_compatible_automatic_backend(fake_attention):
