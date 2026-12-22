@@ -121,7 +121,8 @@ if current_omni_platform.is_rocm():
     try:
         from vllm._aiter_ops import is_aiter_found_and_supported
 
-        if is_aiter_found_and_supported():
+        capability = current_omni_platform.get_device_capability() if is_aiter_found_and_supported() else None
+        if capability is not None and 90 < capability.major * 10 + capability.minor < 100:
             from aiter import flash_attn_func as _fa_func
             from aiter import flash_attn_varlen_func as _fa_varlen
 
