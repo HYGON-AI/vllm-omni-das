@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """GLM-TTS DiT (Diffusion Transformer) Model.
 
 Flow Matching model that converts speech tokens to mel-spectrogram.
@@ -410,7 +411,7 @@ class DiTAttention(nn.Module):
             out = out.transpose(1, 2)  # [B, T, H, D]
         else:
             out = self.attn(query, key, value, attn_metadata=None)
-        out = out.view(batch_size, seq_len, self.inner_dim)
+        out = out.reshape(batch_size, seq_len, self.inner_dim)
         out = out.to(query.dtype)
         out = self.to_out(out)
 
