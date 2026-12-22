@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 """
 Test script for FlashAttention backend with padding handling.
@@ -633,7 +634,8 @@ def test_cross_attn_key_padding_vs_sdpa(k_len):
 
 
 @pytest.mark.cpu
-def test_varlen_masked_routing_by_role(monkeypatch):
+@pytest.mark.parametrize("mask_dtype", [torch.bool, torch.float32, torch.int64])
+def test_varlen_masked_routing_by_role(monkeypatch, mask_dtype):
     """The unpad route is picked by role, not Q/K length equality; runs without a GPU."""
     calls = []
 
@@ -646,7 +648,7 @@ def test_varlen_masked_routing_by_role(monkeypatch):
 
     batch_size, seq_len, num_heads, head_dim = 2, 4, 2, 8
     query = torch.randn(batch_size, seq_len, num_heads, head_dim)
-    metadata = AttentionMetadata(attn_mask=torch.tensor([[True, True, False, False], [True, True, True, False]]))
+    metadata = AttentionMetadata(attn_mask=torch.tensor([[1, 1, 0, 0], [1, 1, 1, 0]], dtype=mask_dtype))
 
     cross_impl = FlashAttentionImpl(
         num_heads=num_heads, head_size=head_dim, softmax_scale=0.5, causal=False, role="cross"

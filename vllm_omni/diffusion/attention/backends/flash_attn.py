@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 import os
 from collections.abc import Callable
@@ -781,6 +782,8 @@ class FlashAttentionImpl(AttentionImpl[AttentionMetadata]):
 
         use_masked_path = False
         if attention_mask is not None:
+            if attention_mask.ndim == 2:
+                attention_mask = attention_mask.bool()
             use_masked_path = (
                 torch.any(~attention_mask)
                 if metadata_plan.mask_mode is MaskMode.UNKNOWN
