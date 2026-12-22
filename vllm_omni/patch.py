@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 # mypy: disable-error-code="attr-defined"
 
 import importlib
@@ -669,6 +670,11 @@ def _patch_cumem_free_callback_cuda() -> None:
             return
     except ImportError:
         _PATCH_LOGGER.debug("[cumem-cuda] CuMemAllocator not available; skipping patch")
+        return
+    except AssertionError as exc:
+        if not str(exc).startswith("libcudart is not loaded in the current process") or not _cumem_platform_is_rocm():
+            raise
+        _PATCH_LOGGER.debug("CuMem runtime unavailable on this platform; skipping allocator patch")
         return
 
     if getattr(CuMemAllocator._python_free_callback, "_omni_cumem_cuda_patched", False):
