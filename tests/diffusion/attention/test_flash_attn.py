@@ -673,8 +673,36 @@ def test_cross_attn_key_padding_vs_sdpa(k_len):
     print("✓ Case 3 PASSED: FA and SDPA cross-attention outputs are very close!")
 
 
+@hardware_test(res={"cuda": "L4", "rocm": "MI325"}, num_cards=1)
+@pytest.mark.skipif(not current_omni_platform.is_cuda_alike() or not HAS_FLASH_ATTN, reason="Requires FlashAttention")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("role", ["self", "cross"])
+@pytest.mark.parametrize("lengths", [(128, 128), (96, 71)])
+@pytest.mark.parametrize("mask_dtype", [torch.bool, torch.float32, torch.int64])
+def test_flash_attn_keep_mask_vs_fp32(dtype, role, lengths, mask_dtype):
+    device = torch.device(current_omni_platform.device_type)
+    generator = torch.Generator(device=device).manual_seed(42)
+    impl = FlashAttentionImpl(num_heads=4, head_size=64, softmax_scale=0.125, causal=False, role=role)
+    query, key, value = [
+        torch.randn(2, length, 4, 64, device=device, dtype=dtype, generator=generator)
+        for length in (80 if role == "cross" else 128, 128, 128)
+    ]
+    keep = torch.arange(128, device=device) < torch.tensor(lengths, device=device)[:, None]
+    metadata = AttentionMetadata(attn_mask=keep.to(mask_dtype))
+    actual = impl.forward_cuda(query, key, value, metadata)
+
+    scores = query.float().transpose(1, 2) @ key.float().transpose(1, 2).transpose(-1, -2) / 8
+    weights = scores.masked_fill(~keep[:, None, None, :], -torch.inf).softmax(-1)
+    expected = (weights @ value.float().transpose(1, 2)).transpose(1, 2)
+    if role == "self":
+        expected.masked_fill_(~keep[:, :, None, None], 0)
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual.float(), expected, atol=0.002 if dtype == torch.float16 else 0.01, rtol=0.01)
+
+
 @pytest.mark.cpu
-def test_varlen_masked_routing_by_role(monkeypatch):
+@pytest.mark.parametrize("mask_dtype", [torch.bool, torch.float32, torch.int64])
+def test_varlen_masked_routing_by_role(monkeypatch, mask_dtype):
     """The unpad route is picked by role, not Q/K length equality; runs without a GPU."""
     calls = []
 
@@ -687,7 +715,7 @@ def test_varlen_masked_routing_by_role(monkeypatch):
 
     batch_size, seq_len, num_heads, head_dim = 2, 4, 2, 8
     query = torch.randn(batch_size, seq_len, num_heads, head_dim)
-    metadata = AttentionMetadata(attn_mask=torch.tensor([[True, True, False, False], [True, True, True, False]]))
+    metadata = AttentionMetadata(attn_mask=torch.tensor([[1, 1, 0, 0], [1, 1, 1, 0]], dtype=mask_dtype))
 
     cross_impl = FlashAttentionImpl(
         num_heads=num_heads, head_size=head_dim, softmax_scale=0.5, causal=False, role="cross"
