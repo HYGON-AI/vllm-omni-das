@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 """Stage input processor for Qwen3-TTS: Talker -> Code2Wav."""
 
@@ -217,6 +218,14 @@ def talker2code2wav_async_chunk(
         entry = additional_information.entries["initial_codec_chunk_frames"]
         if entry.list_data is not None and len(entry.list_data) == 1:
             initial_chunk_size = int(entry.list_data[0])
+            fixed_initial_chunk_size = True
+
+    if ramp is not None and not adaptive_enabled and cfg.get("codec_chunk_ramp_stream_only") is True:
+        entries = getattr(additional_information, "entries", None) or {}
+        stream = getattr(entries.get("stream"), "list_data", None)
+        if isinstance(stream, list) and len(stream) == 1 and stream[0] is False:
+            ramp = None
+            initial_chunk_size = 0
             fixed_initial_chunk_size = True
 
     # Dynamic IC: cache per request so boundaries stay stable for its lifetime.
