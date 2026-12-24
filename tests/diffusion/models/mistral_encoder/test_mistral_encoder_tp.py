@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 from types import SimpleNamespace
 
 import pytest
 import torch
 from vllm.config import DeviceConfig, VllmConfig, set_current_vllm_config
 from vllm.model_executor.layers.linear import UnquantizedLinearMethod
+from vllm.platforms import current_platform
 
 from vllm_omni.diffusion.models.mistral_encoder.mistral_encoder import (
     MistralEncoderModel,
@@ -231,9 +233,15 @@ class TestWeightLoading:
         assert any("gate_up_proj" in p for p in loaded)
 
         mlp = model.language_model.model.layers[0].mlp
-        # TP=2: each shard is intermediate_size/2, two merged
+        # TP=2: each shard is intermediate_size/2, two merged.
         expected_dim = 2 * (intermediate_size // 2)
-        assert mlp.gate_up_proj.weight.shape == (expected_dim, hidden_size)
+        expected_shape = (expected_dim, hidden_size)
+        allowed_shapes = (
+            (expected_shape, expected_shape[::-1])
+            if current_platform.device_name == "hcu"
+            else (expected_shape,)
+        )
+        assert mlp.gate_up_proj.weight.shape in allowed_shapes
 
     def test_skips_vision_but_loads_lm_head(self):
         config = _make_config(num_hidden_layers=1)
