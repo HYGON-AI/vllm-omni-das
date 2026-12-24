@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 """Qwen3-TTS predictor: per-call sampling and opt-in CUDA frame-local KV reuse."""
 
@@ -199,10 +200,18 @@ class Qwen3TTSTalkerCodePredictorForConditionalGenerationVLLM(CodePredictorWrapp
     ) -> torch.Tensor:
         if (
             self._fused_sampling
-            and current_omni_platform.is_cuda()
             and logits.is_cuda
             and uniforms is not None
             and uniforms.dtype == torch.float32
+            and (
+                current_omni_platform.is_cuda()
+                or (
+                    current_omni_platform.is_rocm()
+                    and logits.dtype == torch.bfloat16
+                    and logits.shape[-1] == 2048
+                    and 0 < top_k <= 1024
+                )
+            )
         ):
             from .code_predictor_sampling import sample_code_topk_gumbel
 
