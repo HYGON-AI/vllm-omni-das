@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 # Modified by Hygon Information Technology Co., Ltd., 2026.
 
 import os
@@ -282,6 +283,24 @@ class FlashAttentionImpl(AttentionImpl[AttentionMetadata]):
         self._kernel_variant = "fa4" if IS_FLASH_ATTN_4 else "aiter" if IS_AITER else None
         cfg = get_current_diffusion_config_or_none()
         self.fa_deterministic = bool(getattr(cfg, "fa_deterministic", False)) if cfg is not None else False
+        self._sparse_attn = None
+        if (
+            os.getenv("ENABLE_SPARSE_ATTN") == "1"
+            and current_omni_platform.is_rocm()
+            and not (self.causal or self.is_cross_attn or self.fa_deterministic)
+            and head_size in (64, 128)
+            and self.softmax_scale in (None, head_size**-0.5, 1.0 / (head_size**0.5))
+        ):
+            try:
+                from flash_attn.flash_attn_interface import sparse_attn_with_sla
+            except ImportError:
+                logger.warning_once("Sparse attention unavailable; using standard FlashAttention.")
+            else:
+                self._sparse_topk = float(os.getenv("SPARSE_ATTN_TOPK", "0.2"))
+                if not 0 < self._sparse_topk <= 1:
+                    raise ValueError("SPARSE_ATTN_TOPK must be in (0, 1]")
+                if self._sparse_topk < 1:
+                    self._sparse_attn = sparse_attn_with_sla
         if backend_kwargs:
             logger.warning("FlashAttentionImpl ignoring backend_kwargs: %s", list(backend_kwargs.keys()))
 
@@ -797,6 +816,16 @@ class FlashAttentionImpl(AttentionImpl[AttentionMetadata]):
                 value,
                 attention_mask,
             )
+
+        if (
+            self._sparse_attn is not None
+            and attention_mask is None
+            and query.shape == key.shape == value.shape
+            and query.dtype == key.dtype == value.dtype == torch.bfloat16
+            and query.shape[1] >= 8192
+            and query.shape[1] % 128 == 0
+        ):
+            return self._sparse_attn(query, key, value, topk=self._sparse_topk)
 
         # optional_fa3_fwd_dense_func is consulted only here so masked/packed/
         # piecewise/FP8 keep the vLLM varlen dispatcher. FP16 skips fa3-fwd.
