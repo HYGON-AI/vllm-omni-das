@@ -700,6 +700,40 @@ def test_flash_attn_keep_mask_vs_fp32(dtype, role, lengths, mask_dtype):
     torch.testing.assert_close(actual.float(), expected, atol=0.002 if dtype == torch.float16 else 0.01, rtol=0.01)
 
 
+@hardware_test(res={"rocm": "MI325"}, num_cards=1)
+@pytest.mark.skipif(not current_omni_platform.is_rocm() or not HAS_FLASH_ATTN, reason="Requires ROCm FlashAttention")
+@pytest.mark.parametrize("head_size", [64, 128])
+def test_sparse_attention_opt_in(monkeypatch, head_size):
+    interface = pytest.importorskip("flash_attn.flash_attn_interface")
+    if not hasattr(interface, "sparse_attn_with_sla"):
+        pytest.skip("Sparse attention extension not installed")
+    device = current_omni_platform.get_torch_device()
+    inputs = [torch.randn(1, 8192, 4, head_size, device=device, dtype=torch.bfloat16) for _ in range(3)]
+    kwargs = dict(num_heads=4, head_size=head_size, softmax_scale=head_size**-0.5, causal=False)
+    monkeypatch.delenv("ENABLE_SPARSE_ATTN", raising=False)
+    dense = FlashAttentionImpl(**kwargs)
+    assert dense._sparse_attn is None
+    reference = dense.forward_cuda(*inputs)
+    monkeypatch.setenv("ENABLE_SPARSE_ATTN", "1")
+    monkeypatch.setenv("SPARSE_ATTN_TOPK", "1")
+    full = FlashAttentionImpl(**kwargs)
+    assert full._sparse_attn is None
+    torch.testing.assert_close(full.forward_cuda(*inputs), reference)
+    monkeypatch.setenv("SPARSE_ATTN_TOPK", "0.2")
+    sparse = FlashAttentionImpl(**kwargs)
+    assert sparse._sparse_attn is not None
+    reciprocal = FlashAttentionImpl(**{**kwargs, "softmax_scale": 1.0 / (head_size**0.5)})
+    assert reciprocal._sparse_attn is not None
+    assert FlashAttentionImpl(**{**kwargs, "softmax_scale": 0.5})._sparse_attn is None
+    torch.testing.assert_close(sparse.forward_cuda(*inputs), interface.sparse_attn_with_sla(*inputs, topk=0.2))
+    assert FlashAttentionImpl(**kwargs, role="cross")._sparse_attn is None
+    assert FlashAttentionImpl(**{**kwargs, "causal": True})._sparse_attn is None
+    short = [tensor[:, :4096] for tensor in inputs]
+    torch.testing.assert_close(sparse.forward_cuda(*short), dense.forward_cuda(*short))
+    mask = AttentionMetadata(attn_mask=torch.ones(1, 8192, dtype=torch.bool, device=device))
+    torch.testing.assert_close(sparse.forward_cuda(*inputs, attn_metadata=mask), reference)
+
+
 @pytest.mark.cpu
 @pytest.mark.parametrize("mask_dtype", [torch.bool, torch.float32, torch.int64])
 def test_varlen_masked_routing_by_role(monkeypatch, mask_dtype):
