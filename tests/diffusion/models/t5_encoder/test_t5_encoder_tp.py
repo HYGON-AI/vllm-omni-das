@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 import pytest
 import torch
 from transformers import T5Config
 from vllm.config import DeviceConfig, VllmConfig, set_current_vllm_config
+from vllm.platforms import current_platform
 
 from vllm_omni.diffusion.models.t5_encoder.t5_encoder import (
     T5EncoderModel,
@@ -152,7 +154,13 @@ class TestT5EncoderModelWeightLoading:
         assert len(loaded) > 0
         attn = model.encoder.block[0].layer[0].SelfAttention
         expected_qkv_dim = 3 * (config.num_heads // 2) * config.d_kv
-        assert attn.qkv_proj.weight.shape == (expected_qkv_dim, config.d_model)
+        expected_shape = (expected_qkv_dim, config.d_model)
+        allowed_shapes = (
+            (expected_shape, expected_shape[::-1])
+            if current_platform.device_name == "hcu"
+            else (expected_shape,)
+        )
+        assert attn.qkv_proj.weight.shape in allowed_shapes
 
 
 class TestTPConstraints:
