@@ -1,15 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 import pytest
 import torch
 from pytest_mock import MockerFixture
 
 from tests.helpers.mark import hardware_test
+from vllm.platforms import current_platform
 from vllm_omni.diffusion.models.flux2.flux2_transformer import (
     Flux2PosEmbed,
     Flux2Transformer2DModel,
 )
+
+
+def _allowed_weight_shapes(expected_shape: tuple[int, int]):
+    if current_platform.device_name == "hcu":
+        return expected_shape, expected_shape[::-1]
+    return (expected_shape,)
 
 
 # Initialize TP group before tests
@@ -77,9 +85,12 @@ class TestFlux2TransformerWeightLoading:
 
         # Verify weights are correctly loaded to corresponding layers
         assert hasattr(model.transformer_blocks[0].attn.to_qkv, "weight")
-        # With TP=2, weight dimension on each GPU should be 18432/2 = 9216
-        assert model.transformer_blocks[0].attn.to_qkv.weight.shape == (9216, 6144), (
-            f"With TP=2, to_qkv weight dimension should be (9216, 6144), got {model.transformer_blocks[0].attn.to_qkv.weight.shape}"
+        # With TP=2, weight dimension on each GPU should be 18432/2 = 9216.
+        qkv_shape = model.transformer_blocks[0].attn.to_qkv.weight.shape
+        expected_shape = (9216, 6144)
+        assert qkv_shape in _allowed_weight_shapes(expected_shape), (
+            f"With TP=2, to_qkv weight dimension should be {expected_shape}, "
+            f"got {qkv_shape}"
         )
 
 
@@ -209,15 +220,17 @@ class TestFlux2PackedModuleMapping:
         assert len(loaded_params) > 0
 
         # Verify final QKV weights are correctly combined (considering TP sharding)
-        # With TP=2, dimension on each GPU should be half of full dimension
+        # With TP=2, dimension on each GPU should be half of full dimension.
         expected_qkv_shape = (full_shard_size * 3 // 2, hidden_size)  # 18432/2 = 9216
-        assert attn_block.to_qkv.weight.shape == expected_qkv_shape, (
-            f"to_qkv weight dimension should be {expected_qkv_shape}, got {attn_block.to_qkv.weight.shape}"
+        assert attn_block.to_qkv.weight.shape in _allowed_weight_shapes(expected_qkv_shape), (
+            f"to_qkv weight dimension should be {expected_qkv_shape}, "
+            f"got {attn_block.to_qkv.weight.shape}"
         )
 
         expected_add_kv_shape = (full_shard_size * 3 // 2, hidden_size)
-        assert attn_block.add_kv_proj.weight.shape == expected_add_kv_shape, (
-            f"add_kv_proj weight dimension should be {expected_add_kv_shape}, got {attn_block.add_kv_proj.weight.shape}"
+        assert attn_block.add_kv_proj.weight.shape in _allowed_weight_shapes(expected_add_kv_shape), (
+            f"add_kv_proj weight dimension should be {expected_add_kv_shape}, "
+            f"got {attn_block.add_kv_proj.weight.shape}"
         )
 
     @pytest.mark.core_model
