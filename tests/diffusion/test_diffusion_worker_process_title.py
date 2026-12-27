@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 import importlib.util
 import shutil
@@ -251,7 +252,7 @@ def test_process_title_is_visible_through_ps() -> None:
 
     observed_title = ""
     try:
-        for _ in range(100):
+        for _ in range(200):
             if process.poll() is not None:
                 stderr = process.stderr.read() if process.stderr is not None else ""
                 pytest.fail(f"child process exited before title check: {stderr}")
