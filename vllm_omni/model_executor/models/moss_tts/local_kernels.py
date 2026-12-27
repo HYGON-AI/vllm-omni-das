@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 # ruff: noqa: N803
 """Inference-only Triton kernels for the MOSS single-layer local decoder.
 
@@ -560,8 +561,10 @@ def _binary_continue(
     q0 = tl.load(Exponential + rows * 2, mask, 1.0)
     q1 = tl.load(Exponential + rows * 2 + 1, mask, 1.0)
     m = tl.maximum(x0, x1)
-    e0 = libdevice.exp(x0 - m)
-    e1 = libdevice.exp(x1 - m)
+    # Use Triton's backend-neutral exponential.  The CUDA libdevice wrapper
+    # lowers to __nv_expf, which the HCU backend rejects during compilation.
+    e0 = tl.exp(x0 - m)
+    e1 = tl.exp(x1 - m)
     total = e0 + e1
     p0 = tl.math.div_rn(e0, total)
     p1 = tl.math.div_rn(e1, total)
