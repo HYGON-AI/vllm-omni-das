@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Independent device storage sharing; importing this package starts no device.
 
 Callers supply finalized read-only weights and matching rank/device identities.
@@ -25,8 +26,19 @@ from .contracts import (
     WeightSharingError,
     WeightSpec,
 )
-from .torch_cuda_ipc_codec import TorchCudaIpcCodec
-from .torch_npu_ipc_codec import TorchNpuIpcCodec
+
+
+def __getattr__(name: str):
+    """Load device codecs only when a caller explicitly requests one."""
+    if name == "TorchCudaIpcCodec":
+        from .torch_cuda_ipc_codec import TorchCudaIpcCodec
+
+        return TorchCudaIpcCodec
+    if name == "TorchNpuIpcCodec":
+        from .torch_npu_ipc_codec import TorchNpuIpcCodec
+
+        return TorchNpuIpcCodec
+    raise AttributeError(name)
 
 __all__ = [
     "CloseResult",
