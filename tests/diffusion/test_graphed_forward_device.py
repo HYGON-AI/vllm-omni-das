@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 import torch
 import torch.nn as nn
+from vllm.platforms import current_platform
 
 from tests.helpers.mark import hardware_test
 from vllm_omni.platforms import current_omni_platform
@@ -35,12 +36,30 @@ def _graphed(max_entries: int):
 @hardware_test(res={"cuda": "L4", "xpu": "B60"})
 @torch.inference_mode()
 def test_replay_matches_eager_across_eviction() -> None:
+    _check_replay_across_eviction()
+
+
+@pytest.mark.gpu
+@pytest.mark.cards_1
+@pytest.mark.skipif(current_platform.device_name != "hcu", reason="Requires HCU capture stream")
+@torch.inference_mode()
+def test_hcu_capture_stream_across_eviction() -> None:
+    _check_replay_across_eviction(check_hcu_stream=True)
+
+
+def _check_replay_across_eviction(*, check_hcu_stream: bool = False) -> None:
     model, graph, device = _graphed(max_entries=2)
+    stream = None
     # Three shapes through a two-graph LRU and back to the first: later
     # captures happen after an earlier graph was freed.
     for rows in (64, 96, 128, 64, 64):
         x = torch.randn(rows, 256, device=device, dtype=torch.bfloat16)
         torch.testing.assert_close(graph(x=x), model(x=x), rtol=0, atol=0)
+        if check_hcu_stream:
+            if stream is None:
+                stream = graph._hcu_capture_stream
+                assert stream is not None
+            assert graph._hcu_capture_stream is stream
 
     assert graph.stats()["captures"] == 4
     assert graph.stats()["evictions"] == 2
