@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """CUDA-graph replay of fixed-shape keyword-only forwards.
 
 Written for TaoMate-H3's audio teacher, which runs nine short, launch-bound
@@ -42,6 +43,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 from vllm.logger import init_logger
+from vllm.platforms import current_platform
 
 from vllm_omni.platforms import current_omni_platform
 
@@ -192,6 +194,7 @@ class GraphedForward:
         self.enabled = bool(enabled) and self._graphs_supported()
         self._entries: OrderedDict[Any, _Entry] = OrderedDict()
         self._pool: Any = None
+        self._hcu_capture_stream: torch.cuda.Stream | None = None
         self._probe_pending = self._sync_probe
         self._pinned_overflow_warned = False
         self.captures = 0
@@ -330,7 +333,13 @@ class GraphedForward:
     @contextmanager
     def _warmup_stream(self) -> Iterator[None]:
         """Run the warm-up forwards on a side stream, ordered after the current work."""
-        side = torch.cuda.Stream(device=self.device)
+        # Warm up hipBLASLt on the capture stream to avoid lazy initialization during HCU capture.
+        if current_platform.device_name == "hcu":
+            if self._hcu_capture_stream is None:
+                self._hcu_capture_stream = torch.cuda.Stream(device=self.device)
+            side = self._hcu_capture_stream
+        else:
+            side = torch.cuda.Stream(device=self.device)
         side.wait_stream(torch.cuda.current_stream(self.device))
         with torch.cuda.stream(side):
             yield
@@ -339,7 +348,7 @@ class GraphedForward:
     def _capture_graph(self, body: Callable[[], Any]) -> tuple[Any, Any]:
         """Capture ``body`` into a graph; return the graph and the outputs it writes."""
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, pool=self._pool):
+        with torch.cuda.graph(graph, pool=self._pool, stream=self._hcu_capture_stream):
             outputs = body()
         if self._pool is None:
             self._pool = graph.pool()
