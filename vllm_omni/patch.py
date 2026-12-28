@@ -662,6 +662,9 @@ def release_cumem_allocations_for_shutdown(allocator) -> int:
 
 
 def _patch_cumem_free_callback_cuda() -> None:
+    if torch.version.hip is not None:
+        return
+
     try:
         from vllm.device_allocator import cumem as cumem_module
         from vllm.device_allocator.cumem import CuMemAllocator, cumem_available
