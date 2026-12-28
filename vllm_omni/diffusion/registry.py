@@ -513,6 +513,15 @@ def _prepare_diffusion_quant_config(
     quant_config = getattr(od_config, "quantization_config", None)
     if quant_config is None:
         return
+    from vllm_omni.quantization.component_config import ComponentQuantizationConfig
+    from vllm_omni.quantization.hygon_fp8 import QwenImage21HygonFp8Config
+
+    configs = [quant_config]
+    if isinstance(quant_config, ComponentQuantizationConfig):
+        configs = [*quant_config._components.values(), quant_config._default]
+    if any(isinstance(config, QwenImage21HygonFp8Config) for config in configs):
+        if od_config.model_class_name != "QwenImage21Pipeline":
+            raise ValueError("per_channel_hygon_qwen_image_21 is only supported by QwenImage21Pipeline")
     if hasattr(quant_config, "maybe_update_config"):
         quant_config.maybe_update_config(od_config.model)
     diffusion_packed_modules_mapping = current_omni_platform.get_diffusion_packed_modules_mapping(model_class)
