@@ -147,6 +147,7 @@ class BnBOnlineLinearMethod(LazyWeightMixin, LinearMethodBase):
             compress_statistics=self.quant_config.compress_statistics,
         )
 
+        layer.weight.requires_grad_(False)
         replace_parameter(
             layer,
             "weight",
