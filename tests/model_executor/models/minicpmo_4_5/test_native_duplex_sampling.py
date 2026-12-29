@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd.
 """Stage-0 duplex sampling: batched rows against a row-by-row reference, the deferred path against both."""
 
 from types import SimpleNamespace
