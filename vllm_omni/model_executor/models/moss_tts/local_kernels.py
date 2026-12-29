@@ -17,6 +17,7 @@ from .triton_launch import cuda_pdl_launch_kwargs
 _gdc_launch = tl.extra.cuda.gdc_launch_dependents
 _gdc_wait = tl.extra.cuda.gdc_wait
 libdevice = tl.extra.cuda.libdevice
+_IS_HCU = tl.constexpr(current_platform.device_name == "hcu")
 
 # Hopper+ supports programmatic dependent launch. The kernel waits for its
 # predecessor before any global access and lets its successor launch at once; results are unchanged.
@@ -82,7 +83,11 @@ def _attend(
         # Pin the accumulator's rounding. LLVM SLP can otherwise contract the
         # initial product with the first add differently when this body is
         # inlined into sampling on SM89, breaking fused/unfused bitwise parity.
-        result = libdevice.mul_rn(v, tl.sum(tl.where(s[None, :] == POSITION, probs, 0.0), axis=1)[:, None])
+        weight = tl.sum(tl.where(s[None, :] == POSITION, probs, 0.0), axis=1)[:, None]
+        if _IS_HCU:
+            result = v * weight
+        else:
+            result = libdevice.mul_rn(v, weight)
         for p in tl.static_range(POSITION):
             vp = tl.load(V + base + p * D, dmask, 0, eviction_policy=CACHE_LOAD).to(tl.float32)
             result = tl.fma(vp, tl.sum(tl.where(s[None, :] == p, probs, 0.0), axis=1)[:, None], result)
@@ -550,7 +555,7 @@ def _binary_continue(
 
     ``torch.softmax`` (warp softmax: ``exp(x - max) / sum``, accurate expf),
     then ``torch.multinomial(probs, 1)`` = ``argmax(probs / Exp(1))`` with the
-    first index winning ties. IEEE division and libdevice ``exp`` keep the
+    first index winning ties. On CUDA, IEEE division and libdevice ``exp`` keep the
     exact ATen float32 results. Writes ``choice == 0`` (continue).
     """
     rows = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -560,8 +565,12 @@ def _binary_continue(
     q0 = tl.load(Exponential + rows * 2, mask, 1.0)
     q1 = tl.load(Exponential + rows * 2 + 1, mask, 1.0)
     m = tl.maximum(x0, x1)
-    e0 = libdevice.exp(x0 - m)
-    e1 = libdevice.exp(x1 - m)
+    if _IS_HCU:
+        e0 = tl.exp(x0 - m)
+        e1 = tl.exp(x1 - m)
+    else:
+        e0 = libdevice.exp(x0 - m)
+        e1 = libdevice.exp(x1 - m)
     total = e0 + e1
     p0 = tl.math.div_rn(e0, total)
     p1 = tl.math.div_rn(e1, total)
