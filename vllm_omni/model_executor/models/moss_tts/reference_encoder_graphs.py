@@ -112,7 +112,9 @@ def _windowed_attention(
         positions = torch.arange(seqlen, device=x.device)
         delta = positions.view(-1, 1) - positions.view(1, -1)
         mask = (delta >= 0) & (delta < self.context) if self.causal and self.context is not None else None
-        out = torch.nn.functional.scaled_dot_product_attention(q, k, v, mask[None, None] if mask is not None else None)
+        out = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, mask[None, None] if mask is not None else None, is_causal=self.causal and mask is None
+        )
         return out.transpose(1, 2).reshape(batch, seqlen, self.embed_dim)
 
     heads, dim = q.shape[1], q.shape[-1]
