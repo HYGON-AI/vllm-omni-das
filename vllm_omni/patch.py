@@ -672,7 +672,9 @@ def _patch_cumem_free_callback_cuda() -> None:
         _PATCH_LOGGER.debug("[cumem-cuda] CuMemAllocator not available; skipping patch")
         return
     except AssertionError as exc:
-        if not str(exc).startswith("libcudart is not loaded in the current process") or not _cumem_platform_is_rocm():
+        if not str(exc).startswith("libcudart is not loaded in the current process"):
+            raise
+        if torch.version.hip is None and not _cumem_platform_is_rocm():
             raise
         _PATCH_LOGGER.debug("CuMem runtime unavailable on this platform; skipping allocator patch")
         return
