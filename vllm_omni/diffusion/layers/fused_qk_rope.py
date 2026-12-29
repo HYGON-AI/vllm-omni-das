@@ -72,6 +72,7 @@ if HAS_TRITON:
         num_heads: tl.constexpr,
         head_dim: tl.constexpr,
         heads_per_program: tl.constexpr,
+        is_hcu: tl.constexpr,
     ):
         token = tl.program_id(0)
         group = tl.program_id(1)
@@ -100,9 +101,13 @@ if HAS_TRITON:
         # Do not let the compiler contract this expression into an FMA.  The
         # reference has two independently rounded FP32 multiplies and one
         # independently rounded FP32 add, followed by the final BF16 store.
-        first = _mul_rn_f32(values, cos)
-        second = _mul_rn_f32(signed_pairs, sin)
-        output = _add_rn_f32(first, second)
+        if is_hcu:
+            # PTX is CUDA-only. Disable contraction at launch for separate FP32 roundings.
+            output = values * cos + signed_pairs * sin
+        else:
+            first = _mul_rn_f32(values, cos)
+            second = _mul_rn_f32(signed_pairs, sin)
+            output = _add_rn_f32(first, second)
         q_output_offsets = (
             token * q_output_stride_token + heads[:, None] * q_output_stride_head + dims[None, :] * q_output_stride_dim
         )
@@ -123,12 +128,11 @@ def fused_qk_rope_supported(
     cos: torch.Tensor,
     sin: torch.Tensor,
 ) -> bool:
-    """Return whether the exact CUDA kernel can consume these tensors."""
+    """Return whether the exact CUDA or HCU kernel can consume these tensors."""
 
     if not (
         HAS_TRITON
-        and torch.version.hip is None
-        and current_platform.is_cuda()
+        and ((torch.version.hip is None and current_platform.is_cuda()) or current_platform.device_name == "hcu")
         and not torch.is_grad_enabled()
         and q.is_cuda
         and k.is_cuda
@@ -198,6 +202,8 @@ def _launch_fused_qk_rope(
             num_heads=q.shape[2],
             head_dim=q.shape[-1],
             heads_per_program=_HEADS_PER_PROGRAM,
+            is_hcu=current_platform.device_name == "hcu",
+            enable_fp_fusion=False,
             num_warps=4,
         )
     return q_output, k_output
@@ -241,7 +247,7 @@ def fused_qk_rope(
     cos: torch.Tensor,
     sin: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Apply paired full-width adjacent/interleaved RoPE on CUDA."""
+    """Apply paired full-width adjacent/interleaved RoPE on CUDA or HCU."""
 
     if not fused_qk_rope_supported(q, k, cos, sin):
         raise ValueError("fused_qk_rope requires contiguous CUDA BF16 Q/K and contiguous full-width CUDA FP32 tables")
