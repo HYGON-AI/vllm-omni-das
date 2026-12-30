@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Exercise online FP8 loading and inference through the native CUDA path."""
 
 import pytest
