@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 """Exercise Wan's real name mapping and vLLM's QKV parameter loaders on CPU."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 from vllm.config.load import LoadConfig
@@ -19,7 +21,10 @@ pytestmark = [pytest.mark.core_model, pytest.mark.diffusion, pytest.mark.cpu]
 def _patch_tp_state(monkeypatch):
     monkeypatch.setattr("vllm.model_executor.parameter.get_tensor_model_parallel_rank", lambda: 0)
     monkeypatch.setattr("vllm.model_executor.parameter.get_tensor_model_parallel_world_size", lambda: 1)
-    monkeypatch.setattr("vllm_omni.platforms.current_omni_platform.is_npu", lambda: True)
+    # Only MXFP4 dispatch needs the NPU branch. Keep the loader on the host platform.
+    monkeypatch.setattr(
+        "vllm_omni.quantization.mxfp4_config.current_omni_platform", SimpleNamespace(is_npu=lambda: True)
+    )
     prefix = "vllm_omni.diffusion.models.wan2_2.wan2_2_transformer"
     monkeypatch.setattr(f"{prefix}.get_tensor_model_parallel_rank", lambda: 0)
     monkeypatch.setattr(f"{prefix}.get_tensor_model_parallel_world_size", lambda: 1)
