@@ -307,6 +307,7 @@ def test_native_editing_reaches_normal_input_validation(tmp_path, monkeypatch, i
         pass
 
     pipeline = object.__new__(Flux2KleinPipeline)
+    torch.nn.Module.__init__(pipeline)
     pipeline.od_config = OmniDiffusionConfig(
         model=str(tmp_path),
         dtype=torch.bfloat16,
