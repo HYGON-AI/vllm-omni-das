@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd.
 """Stage-0 duplex sampling: batched rows against a row-by-row reference, the deferred path against both."""
 
 from types import SimpleNamespace
@@ -44,6 +45,10 @@ def _setup(seed: int, *, all_greedy: bool = False, max_chars: int = 6, turns_ope
     states = {row: SimpleNamespace(generated_tokens=[], current_turn_ended=True) for row in range(6)}
     states[1].current_turn_ended, states[5].generated_tokens = not turns_open, [11, 11, 12]
     model = Model.__new__(Model)
+    # The unit tests construct a lightweight instance without running the
+    # model constructor; initialize Module bookkeeping for monkeypatch and
+    # teardown on current PyTorch versions.
+    torch.nn.Module.__init__(model)
     model.model_stage, model.max_new_speak_tokens_per_chunk, model.max_speak_chars_per_chunk = "llm", 5, max_chars
     model._minicpmo45_native_duplex_token_ids_cache = dict(TOKEN_IDS)
     model._minicpmo45_tokenizer_cache, model._minicpmo45_duplex_state_for_row = _CharTokenizer(), states.get

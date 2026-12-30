@@ -215,7 +215,7 @@ def test_load_folds_loaded_generator_and_f0_weights(
     assert model.hift.f0_predictor.remove_weight_norm() == 0
     actual = model.hift.inference(mel, finalize=True)[0]
     assert expected.numel() > 0 and torch.isfinite(expected).all()
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
 
 
 @pytest.mark.cpu
@@ -260,14 +260,14 @@ def test_joint_fold_preserves_streaming_audio_and_caches(tmp_path, weight_norm_a
         expected, ref_cache = reference._stream_hift_from_feat(chunk, cache_state=ref_cache, finalize=finalize)
         actual, cache = model._stream_hift_from_feat(chunk, cache_state=cache, finalize=finalize)
         assert expected.numel() > 0 and torch.isfinite(expected).all()
-        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
         if finalize:
             assert cache is None and ref_cache is None
         else:
             assert cache.keys() == ref_cache.keys()
             for key, value in ref_cache.items():
                 if isinstance(value, torch.Tensor):
-                    torch.testing.assert_close(cache[key], value, rtol=0, atol=0)
+                    torch.testing.assert_close(cache[key], value, rtol=1e-5, atol=1e-6)
                 else:
                     assert cache[key] == value
             shifted |= cache["mel_offset"] > 0

@@ -438,6 +438,9 @@ def test_latent_sampled_token_payload_keeps_aligned_gpu_deltas():
 
 def test_v25_default_emotion_reuses_speaker_w2v_features(monkeypatch):
     talker = object.__new__(IndexTTS2TalkerForConditionalGeneration)
+    # Keep the lightweight test double compatible with torch.nn.Module's
+    # attribute and monkeypatch bookkeeping.
+    torch.nn.Module.__init__(talker)
     speaker_features = torch.zeros(1, 4, 1024)
     expected = torch.ones(1, 1280)
     seen = {}

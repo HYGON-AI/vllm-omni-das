@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """BitsAndBytes 4-bit quantization config for diffusion transformers.
 
 Supports online (dynamic) NF4/FP4 weight-only quantization from BF16/FP16
@@ -147,6 +148,7 @@ class BnBOnlineLinearMethod(LazyWeightMixin, LinearMethodBase):
             compress_statistics=self.quant_config.compress_statistics,
         )
 
+        layer.weight.requires_grad_(False)
         replace_parameter(
             layer,
             "weight",
