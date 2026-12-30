@@ -20,6 +20,7 @@ def _run_hsdp(rank, world_size, init_method, fmt, backend, parallel):
     from vllm.model_executor.layers.linear import ReplicatedLinear
     from vllm.model_executor.layers.quantization.modelopt import ModelOptMixedPrecisionConfig
     from vllm.model_executor.layers.quantization.utils.nvfp4_emulation_utils import ref_nvfp4_quant_dequant
+    from vllm.plugins import load_general_plugins
 
     from vllm_omni.diffusion.distributed.hsdp import HSDPInferenceConfig, apply_hsdp_to_model
     from vllm_omni.diffusion.distributed.parallel_state import (
@@ -39,6 +40,7 @@ def _run_hsdp(rank, world_size, init_method, fmt, backend, parallel):
     init_distributed_environment(world_size, rank, init_method, rank)
     replicas = 2 if parallel == "replicated" else 1
     shard_size = world_size // replicas
+    load_general_plugins()
     config = VllmConfig()
     config.kernel_config.linear_backend = backend
     try:
