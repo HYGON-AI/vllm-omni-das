@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
-
-"""Bit-exact paired Q/K full-width interleaved RoPE for CUDA.
+# Modified by Hygon Information Technology Co., Ltd., 2026.
+"""Bit-exact paired Q/K full-width interleaved RoPE for CUDA and HCU.
 
 The operator accepts already-normalized BF16 query and key tensors in BSND
 layout and full-width FP32 cosine/sine tables.  It deliberately performs two
