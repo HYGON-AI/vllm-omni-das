@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 from collections.abc import Callable
 from importlib.util import find_spec
@@ -9,6 +10,7 @@ import torch
 import torch.nn as nn
 from vllm.logger import init_logger
 from vllm.model_executor.layers.linear import ReplicatedLinear
+from vllm.platforms import current_platform
 from vllm.triton_utils import HAS_TRITON as _HAS_TRITON
 from vllm.triton_utils import tl, triton
 
@@ -304,6 +306,17 @@ else:
     _adaln_fused_forward = None
 
 
+class _HcuAdaLayerNormFallback(LayerNorm):
+    def forward_hip(self, x: torch.Tensor) -> torch.Tensor:
+        if not x.is_cuda or x.dtype not in (torch.float16, torch.bfloat16) or x.shape[-1] == 0:
+            return super().forward_hip(x)
+        # Center before the HIP reduction. The dtype conversion creates a
+        # private buffer, so subtracting in place never modifies the input.
+        centered = x.float()
+        centered.sub_(x[..., :1].float())
+        return super().forward_hip(centered).to(x.dtype)
+
+
 class AdaLayerNorm(CustomOp):
     """
     AdaLayerNorm:
@@ -315,7 +328,8 @@ class AdaLayerNorm(CustomOp):
         self.eps = eps
         self.elementwise_affine = elementwise_affine
         self.hidden_size = hidden_size
-        self.layernorm = LayerNorm(self.hidden_size, elementwise_affine=self.elementwise_affine, eps=self.eps)
+        norm_cls = _HcuAdaLayerNormFallback if current_platform.device_name == "hcu" else LayerNorm
+        self.layernorm = norm_cls(self.hidden_size, elementwise_affine=self.elementwise_affine, eps=self.eps)
 
     def forward_cuda(
         self,
@@ -336,6 +350,10 @@ class AdaLayerNorm(CustomOp):
         scale: torch.Tensor,
         shift: torch.Tensor,
     ) -> torch.Tensor:
+        if current_platform.device_name == "hcu" and _adaln_fused_forward is not None:
+            out = _adaln_fused_forward(self, x, scale, shift)
+            if out is not None:
+                return out
         return self.forward_native(x, scale, shift)
 
     def forward_musa(
