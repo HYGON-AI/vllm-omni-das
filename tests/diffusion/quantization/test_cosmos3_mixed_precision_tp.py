@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 """FP8/NVFP4 MAPS loading, dispatch, and real diffusion TP/SP/CFG collectives.
 
@@ -259,6 +260,7 @@ def _run_parallel(
 ) -> None:
     from vllm.config import VllmConfig, set_current_vllm_config
     from vllm.model_executor.layers.linear import ColumnParallelLinear, RowParallelLinear
+    from vllm.plugins import load_general_plugins
 
     from vllm_omni.diffusion.distributed.parallel_state import destroy_distributed_environment, destroy_model_parallel
     from vllm_omni.diffusion.models.cosmos3.mixed_precision import (
@@ -268,6 +270,7 @@ def _run_parallel(
 
     tp, sp, cfg = topology
     tp_rank, sp_rank, cfg_rank = initialize_parallel(rank, init_method, topology)
+    load_general_plugins()
     config = VllmConfig()
     if backend is not None:
         config.kernel_config.linear_backend = backend

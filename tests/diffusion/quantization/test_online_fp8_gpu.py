@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Exercise online FP8 loading and inference through the native CUDA path."""
 
 import pytest
@@ -14,6 +15,7 @@ from vllm.distributed import (
 )
 from vllm.model_executor.layers.linear import ReplicatedLinear, UnquantizedLinearMethod
 from vllm.model_executor.layers.quantization.online.fp8 import Fp8PerTensorOnlineLinearMethod
+from vllm.plugins import load_general_plugins
 from vllm.utils.network_utils import get_open_port
 from vllm.utils.torch_utils import set_default_torch_dtype
 
@@ -28,6 +30,7 @@ pytestmark = [pytest.mark.core_model, pytest.mark.diffusion]
 @pytest.mark.parametrize("method", ["fp8", "fp8_per_tensor"])
 @hardware_test(res={"cuda": "L4"}, num_cards=1)
 def test_online_fp8_loads_bf16_weights_and_runs_native_kernel(method):
+    load_general_plugins()
     ignored_key = "ignored_layers" if method == "fp8" else "ignore"
     config = build_quant_config(method, **{ignored_key: ["skip"]})
     od_config = OmniDiffusionConfig(model="test", dtype=torch.bfloat16, quantization_config=config)
@@ -78,6 +81,7 @@ def test_bagel_generation_expert_online_fp8_loading(projection):
     from vllm_omni.diffusion.models.bagel.mot.mot_qkv_parallel_linear import MoTQKVParallelLinear
     from vllm_omni.diffusion.models.bagel.mot.mot_row_parallel_linear import MoTRowParallelLinear
 
+    load_general_plugins()
     config = build_quant_config("fp8")
     od_config = OmniDiffusionConfig(model="test", dtype=torch.bfloat16, quantization_config=config)
     vllm_config = create_diffusion_vllm_config(torch.device("cuda:0"), od_config)
