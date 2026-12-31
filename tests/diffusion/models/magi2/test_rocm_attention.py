@@ -95,15 +95,20 @@ def test_varlen_gqa_sink_matches_reference(monkeypatch, dtype, kv_heads, sinks):
     with torch.inference_mode():
         expected = reference_attention(q, k, v, **kwargs)
         actual = ops.varlen_attention_with_sink(q, k, v, **kwargs)
-    called.assert_called_once()
+    if sinks and not fa.IS_AITER:
+        called.assert_not_called()
+    else:
+        called.assert_called_once()
+        assert called.call_args.kwargs["return_attn_probs"] is fa.IS_AITER
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, atol=0.02, rtol=0.02)
 
 
 @hardware_test(res={"rocm": "MI325"}, num_cards=1)
 @pytest.mark.skipif(not current_omni_platform.is_rocm(), reason="requires ROCm")
-@pytest.mark.parametrize("reason", ["missing", "softcap", "float32", "empty"])
+@pytest.mark.parametrize("reason", ["missing", "softcap", "float32", "empty", "fa2_sink"])
 def test_unsupported_inputs_keep_reference(monkeypatch, reason):
+    monkeypatch.setattr(fa, "IS_AITER", reason != "fa2_sink")
     forbidden = Mock(side_effect=AssertionError("fallback must not call FA"))
     monkeypatch.setattr(fa, "flash_attn_varlen_func", None if reason == "missing" else forbidden)
     dtype = torch.float32 if reason == "float32" else torch.bfloat16
@@ -114,6 +119,7 @@ def test_unsupported_inputs_keep_reference(monkeypatch, reason):
         cu_seqlens_q=torch.tensor([0, count]),
         cu_seqlens_k=torch.tensor([0, 7]),
         softcap=2.0 if reason == "softcap" else -1.0,
+        sink=torch.ones(1, 2, device="cuda") if reason == "fa2_sink" else None,
     )
     with torch.inference_mode():
         torch.testing.assert_close(
@@ -134,10 +140,13 @@ def test_model_selects_source_implementation_without_launcher():
 @hardware_test(res={"rocm": "MI325"}, num_cards=1)
 @pytest.mark.skipif(not current_omni_platform.is_rocm(), reason="requires ROCm")
 @pytest.mark.parametrize("deterministic", [False, True])
-def test_explicit_bounds_and_determinism_are_forwarded(monkeypatch, deterministic):
+@pytest.mark.parametrize("is_aiter", [False, True])
+def test_explicit_bounds_and_determinism_are_forwarded(monkeypatch, deterministic, is_aiter):
+    monkeypatch.setattr(fa, "IS_AITER", is_aiter)
     monkeypatch.setenv("MAGI2_DETERMINISTIC", str(int(deterministic)))
     q = torch.zeros(5, 2, 64, device="cuda", dtype=torch.bfloat16)
-    kernel = Mock(return_value=(torch.ones_like(q), torch.zeros(2, 5, device="cuda"), None))
+    output = torch.ones_like(q)
+    kernel = Mock(return_value=(output, torch.zeros(2, 5, device="cuda"), None) if is_aiter else output)
     monkeypatch.setattr(fa, "flash_attn_varlen_func", kernel)
     monkeypatch.setattr(torch, "diff", Mock(side_effect=AssertionError("known bounds must avoid scalar discovery")))
     bounds = torch.tensor([0, 5], dtype=torch.int64)
@@ -149,7 +158,8 @@ def test_explicit_bounds_and_determinism_are_forwarded(monkeypatch, deterministi
     assert args[3].device == q.device and args[3].dtype == torch.int32
     assert args[4].is_contiguous() and args[5:7] == (5, 5)
     assert kwargs["deterministic"] == deterministic
-    assert kwargs["return_attn_probs"] and kwargs["dropout_p"] == 0.0 and not kwargs["causal"]
+    assert kwargs["return_attn_probs"] is is_aiter
+    assert kwargs["dropout_p"] == 0.0 and not kwargs["causal"]
     torch.testing.assert_close(out, torch.ones_like(q))
 
 

@@ -339,6 +339,8 @@ def test_npu_allocator_cache_forced_release_does_not_query_telemetry(patched_run
 def test_bounded_staging_preserves_aliases_and_waits_for_reuse(monkeypatch, patched_runtime, mocker, capacity):
     left, right = _aliased_modules()
     left.register_buffer("empty", torch.empty(0))
+    for name, dtype in (("bf16", torch.bfloat16), ("fp16", torch.float16)):
+        left.register_buffer(name, torch.tensor([-1.5, 0.25, 512.0], dtype=dtype))
     expected = {name: value.clone() for name, value in left.state_dict().items()}
     allocations = []
     original_empty = torch.empty
@@ -377,6 +379,8 @@ def test_bounded_staging_preserves_aliases_and_waits_for_reuse(monkeypatch, patc
         stager.load()
         for name, value in left.state_dict().items():
             assert torch.equal(value, expected[name])
+            if name in ("bf16", "fp16"):
+                assert torch.equal(value.view(torch.uint8), expected[name].view(torch.uint8))
         assert left.weight.untyped_storage().data_ptr() == right.weight.untyped_storage().data_ptr()
         assert right.weight.storage_offset() == 4
         stager.offload()

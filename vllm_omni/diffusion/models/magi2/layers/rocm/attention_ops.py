@@ -29,7 +29,7 @@ def varlen_attention_with_sink(
 ) -> torch.Tensor:
     """Use discovered ROCm FA for supported inputs, retaining a reference path.
 
-    Positive softcap is intentionally kept on the reference path: the DCU
+    Positive softcap is intentionally kept on the reference path: the HCU
     wheel's softcap output has not passed MAGI-2 numerical validation.
     """
     if (
@@ -39,6 +39,7 @@ def varlen_attention_with_sink(
         or k.numel() == 0
         or softcap > 0
         or fa.flash_attn_varlen_func is None
+        or (not fa.IS_AITER and sink is not None and sink.numel() > 0)
     ):
         return reference_attention(
             q,
@@ -55,7 +56,7 @@ def varlen_attention_with_sink(
         max_seqlen_q = int(torch.diff(cu_seqlens_q).max().item())
     if max_seqlen_k is None:
         max_seqlen_k = int(torch.diff(cu_seqlens_k).max().item())
-    out, lse, _ = fa.flash_attn_varlen_func(
+    result = fa.flash_attn_varlen_func(
         q,
         k,
         v,
@@ -67,8 +68,11 @@ def varlen_attention_with_sink(
         causal=False,
         softcap=0.0,
         deterministic=os.environ.get("MAGI2_DETERMINISTIC", "0") == "1",
-        return_attn_probs=True,
+        return_attn_probs=fa.IS_AITER,
     )
+    if not fa.IS_AITER:
+        return result
+    out, lse, _ = result
     return correct_out_lse_with_sink(out, lse, sink)[0]
 
 

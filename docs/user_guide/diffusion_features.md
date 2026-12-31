@@ -350,14 +350,16 @@ include component loading in end-to-end timing.
 
 ROCm MAGI-2 selects its packed FlashAttention implementation directly from
 the model layers, without an external launcher patch. Shared discovery keeps
-Aiter first, then tries the DCU `flash_attn` package and its interface submodule.
+Aiter first, then tries the HCU `flash_attn` package and its interface submodule.
 Dense attention does not require optional sparse kernels.
 
-The wrapper requests softmax LSE and applies the native learned-sink correction,
-including grouped-query attention and variable sequence lengths. It uses FA for
+With Aiter, the wrapper uses softmax LSE for native learned-sink correction.
+With FlashAttention 2, it requests only the output for inputs without sinks and
+uses the reference implementation for learned sinks to avoid requesting dense
+attention probabilities. It uses FA for supported
 FP16/BF16 device inputs. Host tensors, empty inputs, unsupported dtypes, missing
 FA and positive `softcap` retain the reference implementation. Positive softcap
-is excluded because the current DCU wheel has not passed MAGI-2 validation for
+is excluded because the current HCU wheel has not passed MAGI-2 validation for
 that parameter. Kernel execution failures propagate instead of silently falling
 back. `MAGI2_DETERMINISTIC=1` is forwarded to FA. Compile configuration remains
 independent. Remove legacy launch-time attention overrides when using this path.
