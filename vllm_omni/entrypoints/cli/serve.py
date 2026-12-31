@@ -977,6 +977,14 @@ class OmniServeCommand(CLISubcommand):
 
         # diffusion model offload parameters
         omni_config_group.add_argument(
+            "--pin-cpu-memory",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Pin CPU weight masters for diffusion offload (default: enabled). "
+            "Use --no-pin-cpu-memory to keep them pageable. Explicit "
+            "diffusion-offload-config.pin_memory takes precedence.",
+        )
+        omni_config_group.add_argument(
             "--diffusion-offload-config",
             type=json.loads,
             default=None,
