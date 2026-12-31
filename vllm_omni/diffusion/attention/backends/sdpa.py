@@ -159,6 +159,7 @@ def _maybe_reshape_attn_mask(
 
 class SDPABackend(AttentionBackend):
     accept_output_buffer: bool = True
+    supports_piecewise_spans: bool = True
 
     @classmethod
     def resolve_capabilities(cls, context: ExecutionContext) -> ExecutionPathResult:

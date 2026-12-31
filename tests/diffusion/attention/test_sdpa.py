@@ -10,6 +10,7 @@ import vllm_omni.diffusion.attention.backends.sdpa as sdpa_backend
 from vllm_omni.diffusion.attention.backends.abstract import AttentionMetadata, PackedPaddingMetadata
 from vllm_omni.diffusion.attention.backends.sdpa import SDPABackend, SDPAImpl
 from vllm_omni.diffusion.attention.capabilities import ExecutionContext, SupportStatus
+from vllm_omni.diffusion.attention.layer import Attention
 from vllm_omni.platforms import current_omni_platform
 
 pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
@@ -50,6 +51,22 @@ def test_sdpa_piecewise_matches_dense_mask(query_len):
     )
     result = impl.forward_hip(query, key, value, AttentionMetadata(full_attn_spans=[[(3, 6)]]))
     torch.testing.assert_close(result, expected.transpose(1, 2))
+
+
+def test_sdpa_layer_dispatches_spans_without_dense_mask(monkeypatch):
+    monkeypatch.setattr(current_omni_platform, "is_rocm", lambda: True)
+    layer = Attention.__new__(Attention)
+    torch.nn.Module.__init__(layer)
+    layer.attn_backend = SDPABackend
+    layer.attention = SDPABackend.get_impl_cls()(num_heads=1, head_size=1, softmax_scale=1.0, causal=False)
+    layer._has_custom_attention = False
+    layer.allow_fp32_fallback = False
+    layer._scheduler_paged_kv = False
+    query = torch.zeros(1, 3, 1, 1)
+    value = torch.tensor([1.0, 2.0, 6.0]).reshape_as(query)
+    metadata = AttentionMetadata(full_attn_spans=[[(1, 3)]])
+    output = layer._run_local_attention(query, query, value, metadata)
+    torch.testing.assert_close(output, torch.tensor([1.0, 3.0, 3.0]).reshape_as(query))
 
 
 def test_sdpa_explicit_mask_with_full_spans():
