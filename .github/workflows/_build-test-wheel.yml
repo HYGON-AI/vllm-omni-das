@@ -225,21 +225,30 @@ jobs:
           set -euo pipefail
           if [[ -d /ci_public && -w /ci_public ]]; then
             export PIP_CACHE_DIR="/ci_public/vllm-omni-das/pip-cache"
-            export TMPDIR="/ci_public/vllm-omni-das/tmp/${CI_JOB_ID}"
+            TMP_ROOT="/ci_public/vllm-omni-das/tmp"
+            export TMPDIR="${TMP_ROOT}/${CI_JOB_ID}"
             mkdir -p "$PIP_CACHE_DIR" "$TMPDIR"
+            find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {} + 2>/dev/null || true
             trap 'rm -rf "$TMPDIR"' EXIT
-            if [[ ! -r "$WENET_MANIFEST_DIR/wenetspeech_test_net.jsonl" || ! -r "$WENET_MANIFEST_DIR/wenetspeech_test_meeting.jsonl" || ! -d "$WENET_DATA_ROOT" ]]; then
+            if [[ "$WENET_MANIFEST_DIR" == /ci_public/* ]] && { [[ ! -f "$WENET_MANIFEST_DIR/.ready" || ! -r "$WENET_MANIFEST_DIR/wenetspeech_test_net.jsonl" || ! -r "$WENET_MANIFEST_DIR/wenetspeech_test_meeting.jsonl" || ! -d "$WENET_DATA_ROOT" ]]; }; then
               RAW_ROOT="${QWEN3_ACCURACY_ROOT}/WenetSpeech/datasets/data_untar"
               if [[ -r "$RAW_ROOT/WenetSpeech.json" ]]; then
-                echo "Preparing WenetSpeech manifests under $WENET_MANIFEST_DIR"
-                mkdir -p "$WENET_MANIFEST_DIR" "$WENET_DATA_ROOT"
+                STAGE_DIR="${TMPDIR}/wenet-staging"
+                echo "Preparing WenetSpeech manifests in staging directory $STAGE_DIR"
+                mkdir -p "$STAGE_DIR/segments"
                 python -m pip install -r "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/requirements-ci.txt"
                 python "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/prepare_wenetspeech.py" \
                   --json "$RAW_ROOT/WenetSpeech.json" \
                   --data-root "$RAW_ROOT" \
-                  --output-dir "$WENET_MANIFEST_DIR" \
-                  --segment-dir "$WENET_DATA_ROOT" \
+                  --output-dir "$STAGE_DIR" \
+                  --segment-dir "$STAGE_DIR/segments" \
                   --sample-size "${WENET_SAMPLE_SIZE:-0}"
+                touch "$STAGE_DIR/.ready"
+                mkdir -p "$(dirname "$WENET_MANIFEST_DIR")"
+                if [[ ! -f "$WENET_MANIFEST_DIR/.ready" ]]; then
+                  rm -rf "$WENET_MANIFEST_DIR"
+                  mv "$STAGE_DIR" "$WENET_MANIFEST_DIR"
+                fi
               fi
             fi
           fi
