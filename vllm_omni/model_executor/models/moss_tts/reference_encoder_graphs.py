@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """CUDA graphs for batched MOSS reference-audio encoding.
 
 Reference clips are encoded by the upstream MOSS audio tokenizer that the
@@ -105,6 +106,16 @@ def _windowed_attention(
     if q.dtype not in (torch.bfloat16, torch.float16):
         return sdpa(x, input_lengths)
     flash_attn_varlen_func, is_aiter = _reference_flash_attn_varlen_func()
+    if skip_padded_query_mask and is_aiter:
+        # AITER currently zeroes padded query rows even when the caller asks
+        # for the unmasked contract. Preserve the reference SDPA semantics.
+        positions = torch.arange(seqlen, device=x.device)
+        delta = positions.view(-1, 1) - positions.view(1, -1)
+        mask = (delta >= 0) & (delta < self.context) if self.causal and self.context is not None else None
+        out = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, mask[None, None] if mask is not None else None, is_causal=self.causal and mask is None
+        )
+        return out.transpose(1, 2).reshape(batch, seqlen, self.embed_dim)
 
     heads, dim = q.shape[1], q.shape[-1]
 
@@ -122,18 +133,26 @@ def _windowed_attention(
         # The inference path avoids this allocation, and upstream flash-attn
         # manages its own autograd state without this AITER-specific keyword.
         kwargs["return_lse"] = True
-    result = flash_attn_varlen_func(
-        packed(q),
-        packed(k),
-        packed(v),
-        max_seqlen_q=seqlen,
-        cu_seqlens_q=starts,
-        max_seqlen_k=seqlen,
-        cu_seqlens_k=starts,
-        causal=self.causal,
-        window_size=window,
-        **kwargs,
-    )
+    try:
+        result = flash_attn_varlen_func(
+            packed(q),
+            packed(k),
+            packed(v),
+            max_seqlen_q=seqlen,
+            cu_seqlens_q=starts,
+            max_seqlen_k=seqlen,
+            cu_seqlens_k=starts,
+            causal=self.causal,
+            window_size=window,
+            **kwargs,
+        )
+    except ValueError as exc:
+        if "Sliding Window is not supported" not in str(exc):
+            raise
+        # Some HCU Triton/AITER releases do not implement window_size.  The
+        # original SDPA path has the same masking contract and is the safe
+        # backend-specific fallback.
+        return sdpa(x, input_lengths)
     out = result[0] if isinstance(result, tuple) else result
     out = out.view(batch, seqlen, heads, dim)
     if not skip_padded_query_mask:

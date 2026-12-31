@@ -159,6 +159,7 @@ def _maybe_reshape_attn_mask(
 
 class SDPABackend(AttentionBackend):
     accept_output_buffer: bool = True
+    supports_piecewise_spans: bool = True
 
     @classmethod
     def resolve_capabilities(cls, context: ExecutionContext) -> ExecutionPathResult:
@@ -323,6 +324,26 @@ class SDPAImpl(AttentionImpl):
             parallel_strategy=context.parallel_strategy,
         )
 
+    @staticmethod
+    def _piecewise_segment(query, key, value, *, causal, softmax_scale):
+        # piecewise_attn uses bottom-right causal alignment; SDPA's ordinary
+        # is_causal uses top-left alignment for non-square Q/K.
+        mask = None
+        # On HIP devices the causal text prefix takes an explicit boolean mask even
+        # when square: that keeps those rows on the math kernel and matches the
+        # dense-mask reference to 42/262144 elements instead of 33%, costing
+        # 1.6 -> 1.9 ms per call (BW1000, 4160x4160x32). Elsewhere is_causal
+        # selects the faster kernel and no measurement justifies a mask. The
+        # full image segment stays mask-free on every platform.
+        mask_causal_prefix = torch.version.hip is not None and query.is_cuda
+        if causal and (query.shape[1] != key.shape[1] or mask_causal_prefix):
+            q_len, k_len = query.shape[1], key.shape[1]
+            q_pos = torch.arange(q_len, device=query.device) + k_len - q_len
+            mask = torch.arange(k_len, device=query.device)[None, :] <= q_pos[:, None]
+            causal = False
+        q, k, v = (x.permute(0, 2, 1, 3) for x in (query, key, value))
+        return _sdpa_attention(q, k, v, mask, causal, softmax_scale).permute(0, 2, 1, 3)
+
     def _forward_impl(
         self,
         query: torch.Tensor,
@@ -332,6 +353,18 @@ class SDPAImpl(AttentionImpl):
         mask_mode: SDPAMaskMode = "broadcast_k",
         use_gqa_custom_op: bool = False,
     ) -> torch.Tensor:
+        if attn_metadata is not None and attn_metadata.full_attn_spans is not None and attn_metadata.attn_mask is None:
+            from vllm_omni.diffusion.attention.backends.utils.piecewise_attn import piecewise_attn
+
+            return piecewise_attn(
+                query,
+                key,
+                value,
+                attn_metadata.full_attn_spans,
+                self.softmax_scale,
+                self._piecewise_segment,
+                query_ranges=attn_metadata.query_ranges,
+            )
         # Normalize mask before permuting q/k/v.
         # _maybe_reshape_attn_mask expects sequence length on dim=1.
         attention_mask = None
@@ -393,6 +426,8 @@ class SDPAImpl(AttentionImpl):
         attn_metadata: AttentionMetadata | None = None,
     ) -> torch.Tensor:
         if attn_metadata is not None and attn_metadata.packed_padding is not None:
+            if attn_metadata.full_attn_spans is not None:
+                raise ValueError("NPU SDPA packed padding does not support full_attn_spans")
             if self.causal or attn_metadata.attn_mask is not None:
                 raise ValueError("NPU SDPA packed padding requires non-causal attention without an explicit mask")
             # The producer guarantees the [real, pad] layout; slice the padding

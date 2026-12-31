@@ -15,7 +15,7 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/PULL_REQUEST_TEMPLATE*'
   schedule:
-    - cron: '0 18 * * *'
+    - cron: '23 14 * * 1-5'
   workflow_dispatch:
 
 permissions:

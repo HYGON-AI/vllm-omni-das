@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 
 from __future__ import annotations
 
@@ -631,11 +632,24 @@ class Qwen3TTSTalkerForConditionalGeneration(nn.Module):
                     if frame_valid.numel() != 1:
                         raise ValueError("codec_frame_valid must be scalar per request")
                     codec_frame_valid_device = ac.device
-                    codec_frame_valid_parts.append(
-                        frame_valid.to(device=ac.device, dtype=torch.int8, non_blocking=True)
-                        .reshape(1)
-                        .expand(int(ac.shape[0]))
-                    )
+                    if frame_valid.device.type == "cpu" and ac.device.type != "cpu":
+                        # Reading a CPU scalar does not wait for the model
+                        # stream. Copying a pageable CPU tensor to the GPU
+                        # here would synchronize the preceding forward.
+                        codec_frame_valid_parts.append(
+                            torch.full(
+                                (int(ac.shape[0]),),
+                                int(frame_valid.item()),
+                                dtype=torch.int8,
+                                device=ac.device,
+                            )
+                        )
+                    else:
+                        codec_frame_valid_parts.append(
+                            frame_valid.to(device=ac.device, dtype=torch.int8, non_blocking=True)
+                            .reshape(1)
+                            .expand(int(ac.shape[0]))
+                        )
                 cs = meta.get("codec_streaming")
                 if not async_chunk and isinstance(cs, bool):
                     codec_streaming_values.append(int(cs))

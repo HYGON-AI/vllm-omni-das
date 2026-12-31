@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Reference-encoder CUDA graphs reproduce the tokenizer's eager encode."""
 
 from contextlib import nullcontext
@@ -10,6 +11,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from tests.helpers.mark import hardware_marks
+from vllm_omni.model_executor.models.moss_tts import reference_encoder_graphs
 from vllm_omni.model_executor.models.moss_tts.reference_encoder_graphs import (
     MossReferenceEncoderGraphs,
     _cached_reference_rope,
@@ -293,6 +295,43 @@ def test_unmasked_causal_queries_preserve_valid_prefix_and_ignore_future_padding
         got = _windowed_attention(attention, x.float(), lengths, skip_padded_query_mask=True, **kwargs)
         expected = attention._forward_non_streaming_sdpa(x.float(), lengths)
         torch.testing.assert_close(got, expected, rtol=0, atol=0)
+
+
+def test_unmasked_aiter_unbounded_causal_ignores_future(cuda, monkeypatch):
+    torch.manual_seed(45)
+    attention = _Attention(context=None).to(cuda, torch.bfloat16)
+    x = torch.randn(1, 16, 128, device=cuda, dtype=torch.bfloat16)
+    lengths = torch.tensor([8], device=cuda)
+    monkeypatch.setattr(reference_encoder_graphs, "_reference_flash_attn_varlen_func", lambda: (None, True))
+    kwargs = dict(sdpa=attention._forward_non_streaming_sdpa, skip_padded_query_mask=True)
+    actual = _windowed_attention(attention, x, lengths, **kwargs)
+    q, k, v = attention._project_qkv(x)
+    expected = F.scaled_dot_product_attention(q, k, v, is_causal=True).transpose(1, 2).reshape_as(x)
+    torch.testing.assert_close(actual, expected)
+    poisoned = x.clone()
+    poisoned[:, 8:] = torch.randn_like(poisoned[:, 8:]) * 30
+    changed = _windowed_attention(attention, poisoned, lengths, **kwargs)
+    torch.testing.assert_close(changed[:, :8], actual[:, :8], rtol=0, atol=0)
+
+
+def test_unmasked_non_aiter_keeps_windowed_flash(cuda, monkeypatch):
+    attention = _Attention().to(cuda, torch.bfloat16)
+    x = torch.randn(1, 40, 128, device=cuda, dtype=torch.bfloat16)
+    windows = []
+
+    def flash(q, k, v, **kwargs):
+        windows.append(kwargs["window_size"])
+        return q
+
+    monkeypatch.setattr(reference_encoder_graphs, "_reference_flash_attn_varlen_func", lambda: (flash, False))
+    _windowed_attention(
+        attention,
+        x,
+        torch.tensor([17], device=cuda),
+        sdpa=attention._forward_non_streaming_sdpa,
+        skip_padded_query_mask=True,
+    )
+    assert windows == [[attention.context - 1, 0]]
 
 
 def test_unmasked_queries_reject_unknown_encoder_before_patching():

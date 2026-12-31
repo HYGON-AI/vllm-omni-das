@@ -333,8 +333,31 @@ class QwenImage21SwiGLUFeedForward(nn.Module):
             prefix=f"{prefix}.out",
         )
         self._npu_inplace_mlp = quant_config is None
+        from vllm_omni.quantization.hygon_fp8 import HygonFp8LinearMethod
 
-    def forward(self, hidden_states: torch.Tensor, *, _pointwise_validated: bool = False) -> torch.Tensor:
+        self._share_hygon_input = isinstance(self.proj.quant_method, HygonFp8LinearMethod) and isinstance(
+            self.gate_layer.quant_method, HygonFp8LinearMethod
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        *,
+        _pointwise_validated: bool = False,
+        modulation_scale: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        # Dynamic LoRA can replace either projection after initialization.
+        if (
+            self._share_hygon_input
+            and type(self.proj) is ColumnParallelLinear
+            and type(self.gate_layer) is ColumnParallelLinear
+        ):
+            activation = self.proj.quant_method.quantize_input(self.proj, hidden_states, modulation_scale)
+            gate = self.gate_layer.quant_method.apply_quantized(self.gate_layer, hidden_states, activation)
+            up = self.proj.quant_method.apply_quantized(self.proj, hidden_states, activation)
+            return self.out(silu_mul(gate, up, _validated=_pointwise_validated))
+        if modulation_scale is not None:
+            hidden_states = hidden_states * modulation_scale
         if (
             self._npu_inplace_mlp
             and hidden_states.device.type == "npu"
@@ -1547,6 +1570,10 @@ class QwenImage21Transformer2DModel(CachedTransformer):
         return bool(getattr(self, "_enforce_eager", False) or getattr(self, "_nz_runs_eager", False))
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+        from vllm_omni.quantization.hygon_fp8 import QwenImage21HygonFp8Config, quantize_weight
+
+        quant_config = getattr(self, "quant_config", None)
+        hygon_fp8 = isinstance(quant_config, QwenImage21HygonFp8Config)
         stacked_params_mapping = [
             # (param_name, shard_name, shard_id)
             (".to_qkv", ".to_q", "q"),
@@ -1558,9 +1585,17 @@ class QwenImage21Transformer2DModel(CachedTransformer):
 
         params_dict = dict(self.named_parameters())
 
+        missing_qkv_shards = (
+            {name: {"q", "k", "v"} for name in params_dict if name.endswith(".to_qkv.weight")} if hygon_fp8 else {}
+        )
         loaded_params: set[str] = set()
         for name, loaded_weight in weights:
             original_name = name.removeprefix("transformer.")
+            if hygon_fp8 and original_name.endswith(".weight_scale"):
+                raise ValueError(
+                    "Qwen-Image 2.1 online Hygon FP8 computes scales from floating-point weights; "
+                    f"checkpoint scale {original_name} is unsupported"
+                )
             lookup_name, shard_id = _resolve_qwen_image21_lookup_name(
                 original_name,
                 stacked_params_mapping,
@@ -1574,17 +1609,41 @@ class QwenImage21Transformer2DModel(CachedTransformer):
                 logger.warning("Skipping unexpected Qwen-Image 2.1 transformer weight %s", original_name)
                 continue
 
+            if hygon_fp8 and param.dtype == torch.float8_e4m3fn:
+                if loaded_weight.dtype not in (torch.bfloat16, torch.float16, torch.float32):
+                    raise ValueError(
+                        f"Qwen-Image 2.1 online Hygon FP8 expected floating-point weight for {original_name}"
+                    )
+                loaded_weight, scale = quantize_weight(loaded_weight)
+                scale_name = f"{lookup_name}_scale"
+                scale_param = params_dict[scale_name]
+                if shard_id is None:
+                    scale_param.weight_loader(scale_param, scale)
+                else:
+                    scale_param.weight_loader(scale_param, scale, shard_id)
+                loaded_params.add(scale_name)
+
             weight_loader = getattr(param, "weight_loader", default_weight_loader)
             if shard_id is None:
                 weight_loader(param, loaded_weight)
             else:
                 weight_loader(param, loaded_weight, shard_id)
 
+            if lookup_name in missing_qkv_shards:
+                if shard_id is None:
+                    missing_qkv_shards[lookup_name].clear()
+                else:
+                    missing_qkv_shards[lookup_name].discard(shard_id)
             loaded_params.add(original_name)
             loaded_params.add(lookup_name)
 
+        for name, missing in missing_qkv_shards.items():
+            if missing:
+                raise ValueError(f"Qwen-Image 2.1 Hygon FP8 checkpoint is missing {sorted(missing)} for {name}")
         unloaded = sorted(set(params_dict) - set(loaded_params))
         if unloaded:
+            if hygon_fp8:
+                raise ValueError(f"Qwen-Image 2.1 Hygon FP8 checkpoint is missing parameters {unloaded}")
             logger.warning("Model parameters not loaded from checkpoint: %s", unloaded)
         if self._nz_weights_supported and self._automatic_nz_eligible():
             weights = [

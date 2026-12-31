@@ -73,3 +73,12 @@ See [Layerwise Offloading](offloader/layerwise_offload.md).
 ## Distributed Layerwise Offloading
 
 See [Distributed Layerwise Offloading](offloader/distributed_layerwise_offload.md).
+
+## CPU weight-master pin policy
+
+`vllm serve ... --omni --no-pin-cpu-memory` keeps diffusion CPU weight masters
+pageable without changing the selected offload backend. Omit it to retain the
+default, or use `--pin-cpu-memory` to explicitly enable pinning. The existing
+`diffusion_offload_config.pin_memory` setting takes precedence when provided.
+This CLI control also works with the compatibility DLO flags, including
+rank-local transfer with zero resident layers.
