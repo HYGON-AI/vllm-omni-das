@@ -82,6 +82,13 @@ logger = init_logger(__name__)
 
 
 def _build_fp8(**kw: Any) -> QuantizationConfig:
+    if kw.get("weight_scheme") == "per_channel_hygon":
+        raise ValueError("Use per_channel_hygon_qwen_image_21 for Qwen-Image 2.1 FP8")
+    if kw.get("weight_scheme") == "per_channel_hygon_qwen_image_21":
+        # Reduced-range per-channel E4M3 for the Qwen-Image 2.1 DiT on HCU.
+        from .hygon_fp8 import QwenImage21HygonFp8Config
+
+        return QwenImage21HygonFp8Config.from_config(kw)
     if kw.get("weight_scheme") == "per_channel":
         from .fp8_config import SerializedPerChannelFp8Config
 
