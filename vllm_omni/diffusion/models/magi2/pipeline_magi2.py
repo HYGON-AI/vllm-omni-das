@@ -462,6 +462,7 @@ class _Magi2StagedComponent(nn.Module):
         device: str | torch.device,
         *,
         pin_memory: bool,
+        staging_buffer_bytes: int = 0,
     ) -> None:
         super().__init__()
         self.module = module
@@ -469,6 +470,7 @@ class _Magi2StagedComponent(nn.Module):
             module,
             torch.device(device),
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
 
     def load_to_device(self) -> None:
@@ -526,7 +528,7 @@ class Magi2Pipeline(
                 "video_decoder",
                 "audio_decoder",
             }
-        )
+        ),
     )
 
     @staticmethod
@@ -650,25 +652,33 @@ class Magi2Pipeline(
                 video_decoder = nn.Identity()
 
         pin_memory = bool(getattr(od_config, "pin_cpu_memory", True))
+        staging_mb = int((od_config.custom_pipeline_args or {}).get("magi2_aux_staging_buffer_mb", 0))
+        if staging_mb < 0:
+            raise ValueError("magi2_aux_staging_buffer_mb must be non-negative")
+        staging_buffer_bytes = staging_mb * 1024**2
         self.text_encoder = _Magi2StagedComponent(
             text_encoder,
             self.device_str,
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
         self.image_vae = _Magi2StagedComponent(
             image_vae,
             self.device_str,
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
         self.video_decoder = _Magi2StagedComponent(
             video_decoder,
             self.device_str,
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
         self.audio_decoder = _Magi2StagedComponent(
             audio_decoder,
             self.device_str,
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
 
         self.video_processor = VideoProcessor(vae_scale_factor=2 * MAGI2_GENERATION_CONFIG.video_vae_stride[1])
@@ -736,12 +746,16 @@ class Magi2Pipeline(
 
     @contextmanager
     def _component_on_device(self, component: _Magi2StagedComponent):
-        component.load_to_device()
+        name = type(component.module).__name__
+        with torch.profiler.record_function(f"MAGI2/aux_load/{name}"):
+            component.load_to_device()
         try:
-            yield component.module
+            with torch.profiler.record_function(f"MAGI2/aux_compute/{name}"):
+                yield component.module
         finally:
             if self._offload_aux_after_use:
-                component.offload_to_cpu()
+                with torch.profiler.record_function(f"MAGI2/aux_offload/{name}"):
+                    component.offload_to_cpu()
 
     @contextmanager
     def _conditioning_memory_window(self):

@@ -301,3 +301,19 @@ Related cross-model and runtime features are documented separately:
   multi-stage omni/TTS models, and multi-stage diffusion models.
 - [Execution Modes and Streaming](diffusion/execution_modes.md) covers the
   diffusion runtime, including batching, step execution, and streaming output.
+
+### MAGI-2 auxiliary component staging
+
+MAGI-2 stages its text encoder and codecs independently from DiT layerwise
+offloading. For deployments with pageable CPU masters, pass
+`--custom-pipeline-args '{"magi2_aux_staging_buffer_mb": 128}'` to enable
+two bounded pinned staging slots per used auxiliary component. Each slot is
+at most the configured MiB size, capped by the largest component storage.
+The default `0` preserves direct loading; negative sizes are rejected.
+Existing pinned masters still copy directly. This option does not pin the
+entire text encoder, retain its device weights, cache prompt embeddings, or
+change the DiT DLO staging slots. CPU packing waits for a slot's previous
+H2D completion before reuse; compute waits for component loading to finish.
+Profile annotations separate `MAGI2/aux_load`, `MAGI2/aux_compute`, and
+`MAGI2/aux_offload` by component class. Tune the size on the target host and
+include component loading in end-to-end timing.

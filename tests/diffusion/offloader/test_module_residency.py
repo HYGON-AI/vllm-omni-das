@@ -333,3 +333,67 @@ def test_npu_allocator_cache_forced_release_does_not_query_telemetry(patched_run
     empty_cache.assert_called_once_with()
     for query in generic_telemetry:
         query.assert_not_called()
+
+
+@pytest.mark.parametrize("capacity", [1, 17, 1024])
+def test_bounded_staging_preserves_aliases_and_waits_for_reuse(monkeypatch, patched_runtime, mocker, capacity):
+    left, right = _aliased_modules()
+    left.register_buffer("empty", torch.empty(0))
+    expected = {name: value.clone() for name, value in left.state_dict().items()}
+    allocations = []
+    original_empty = torch.empty
+
+    def host_empty(*args, **kwargs):
+        if kwargs.pop("pin_memory", False):
+            allocations.append(args[0])
+        return original_empty(*args, **kwargs)
+
+    class ReuseEvent(_DummyEvent):
+        def __init__(self):
+            super().__init__()
+            self.pending = False
+            self.waits = 0
+
+        def record(self, stream):
+            assert not self.pending
+            self.pending = True
+            super().record(stream)
+
+        def synchronize(self):
+            self.pending = False
+            self.waits += 1
+
+    monkeypatch.setattr(torch, "empty", host_empty)
+    monkeypatch.setattr(residency_module.current_omni_platform, "Event", ReuseEvent)
+    stager = PinnedModuleStager(
+        [left, right],
+        torch.device("cpu"),
+        pin_memory=False,
+        staging_buffer_bytes=capacity,
+        cache_retention=mocker.Mock(spec=BoundedAllocatorCache),
+    )
+    stager._ready_event = _DummyEvent()
+    for _ in range(2):
+        stager.load()
+        for name, value in left.state_dict().items():
+            assert torch.equal(value, expected[name])
+        assert left.weight.untyped_storage().data_ptr() == right.weight.untyped_storage().data_ptr()
+        assert right.weight.storage_offset() == 4
+        stager.offload()
+    assert len(allocations) == 2
+    assert sum(allocations) <= 2 * capacity
+    assert all(event.waits >= event.record_count for event in stager._staging_events)
+
+
+def test_bounded_staging_rejects_negative_capacity(patched_runtime):
+    with pytest.raises(ValueError, match="non-negative"):
+        PinnedModuleStager(nn.Linear(2, 2), torch.device("cpu"), pin_memory=False, staging_buffer_bytes=-1)
+
+
+def test_bounded_staging_empty_storage_does_not_allocate(monkeypatch, patched_runtime):
+    module = nn.Module()
+    module.register_buffer("empty", torch.empty(0))
+    stager = PinnedModuleStager(module, torch.device("cpu"), pin_memory=False, staging_buffer_bytes=1024)
+    stager.load()
+    stager.offload()
+    assert not stager._staging_buffers

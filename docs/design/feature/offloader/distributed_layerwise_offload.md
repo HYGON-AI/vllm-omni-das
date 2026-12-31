@@ -185,6 +185,19 @@ This mode means:
   copy per rank.
 - The scheduler does not require a synchronized DP request wave for DLO.
 
+### Bounded pageable component staging
+
+`PinnedModuleStager(staging_buffer_bytes=N)` optionally stages pageable masters
+through two reusable pinned byte buffers, each bounded by `N` bytes and the
+largest storage in that component. Zero preserves the direct-copy behavior.
+Pinned masters bypass staging. A slot completion event must be synchronized
+before CPU overwrite, including reuse across loads; the compute stream still
+waits on the component ready event. Storage grouping, aliases, strides, offsets,
+immutable host masters, failure cleanup, and the bounded allocation retry are
+preserved. This is independent of the DiT streaming slots and retains no extra
+device weight bank. MAGI-2 exposes the capacity through
+`custom_pipeline_args.magi2_aux_staging_buffer_mb`.
+
 ### Component allocator-cache retention
 
 MiniMax-H3 DLO keeps one bounded PyTorch allocator cache across its staged

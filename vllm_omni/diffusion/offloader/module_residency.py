@@ -105,6 +105,12 @@ class PinnedModuleStager:
     and one reusable completion event. Tensors sharing storage keep their
     shapes, strides, offsets, dtypes, and aliases across every transition.
 
+    ``staging_buffer_bytes > 0`` optionally uses two reusable pinned byte
+    buffers for pageable masters. Each buffer is bounded by this capacity;
+    CPU packing waits for the previous DMA before reusing a slot. Existing
+    pinned masters retain their direct-copy path. The default zero preserves
+    direct loading, and all storage aliases and offsets remain unchanged.
+
     With ``retain_device_storage`` the device storages survive ``offload``:
     ``load`` then only rebinds to the same fixed storages (weights are
     immutable, so no H2D copy repeats). The stable storage addresses keep
@@ -121,11 +127,17 @@ class PinnedModuleStager:
         copy_stream: Any | None = None,
         cache_retention: BoundedAllocatorCache | None = None,
         retain_device_storage: bool = False,
+        staging_buffer_bytes: int = 0,
     ) -> None:
         modules = (module,) if isinstance(module, nn.Module) else tuple(module)
         if not modules or not all(isinstance(item, nn.Module) for item in modules):
             raise ValueError("PinnedModuleStager requires at least one nn.Module")
 
+        if staging_buffer_bytes < 0:
+            raise ValueError("staging_buffer_bytes must be non-negative")
+        self.staging_buffer_bytes = staging_buffer_bytes
+        self._staging_buffers: list[torch.Tensor] = []
+        self._staging_events: list[Any] = []
         self.device = device
         self.copy_stream = copy_stream if copy_stream is not None else current_omni_platform.Stream()
         self._ready_event = current_omni_platform.Event()
@@ -227,13 +239,47 @@ class PinnedModuleStager:
         else:
             self.cache_retention.release_if_needed(force=force)
 
+    def _copy_with_staging(self, device_storages: list[torch.Tensor]) -> None:
+        # Two bounded slots overlap CPU packing with H2D. Wait for the previous
+        # DMA before overwriting a slot, including across successive loads.
+        capacity = min(self.staging_buffer_bytes, max(group.master.numel() for group in self._groups))
+        if capacity == 0:
+            return
+        if not self._staging_buffers or self._staging_buffers[0].numel() != capacity:
+            for event in self._staging_events:
+                event.synchronize()
+            buffers = [torch.empty(capacity, dtype=torch.uint8, device="cpu", pin_memory=True) for _ in range(2)]
+            self._staging_buffers = buffers
+            self._staging_events = [current_omni_platform.Event() for _ in buffers]
+        slot = 0
+        for destination, group in zip(device_storages, self._groups):
+            if group.master.is_pinned():
+                destination.copy_(group.master, non_blocking=True)
+                continue
+            for offset in range(0, group.master.numel(), capacity):
+                length = min(capacity, group.master.numel() - offset)
+                event = self._staging_events[slot]
+                event.synchronize()
+                staging = self._staging_buffers[slot][:length]
+                staging.copy_(group.master[offset : offset + length])
+                destination[offset : offset + length].copy_(staging, non_blocking=True)
+                event.record(self.copy_stream)
+                slot = (slot + 1) % 2
+
     def _load_once(self) -> None:
         device_storages = [torch.empty_like(group.master, device=self.device) for group in self._groups]
         compute_stream = current_omni_platform.current_stream()
         self.copy_stream.wait_stream(compute_stream)
         with current_omni_platform.stream(self.copy_stream):
-            for device_storage, group in zip(device_storages, self._groups):
-                device_storage.copy_(group.master, non_blocking=group.master.is_pinned())
+            if (
+                self.staging_buffer_bytes
+                and self._groups
+                and any(not group.master.is_pinned() for group in self._groups)
+            ):
+                self._copy_with_staging(device_storages)
+            else:
+                for device_storage, group in zip(device_storages, self._groups):
+                    device_storage.copy_(group.master, non_blocking=group.master.is_pinned())
             self._ready_event.record(self.copy_stream)
 
         self._bind(device_storages)
