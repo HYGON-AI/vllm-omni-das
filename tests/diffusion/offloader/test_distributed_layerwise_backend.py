@@ -3162,3 +3162,151 @@ class TestDistributedComponentSelection:
 
         with pytest.raises(ValueError, match="not declared replicated"):
             resolve_offload_plan(StubEncoderPipeline(), config)
+
+
+@pytest.mark.parametrize(
+    "override, inherited, expected",
+    [(None, False, False), (None, True, True), ("0", True, False), ("1", False, True)],
+)
+@pytest.mark.parametrize("resident_only", [False, True])
+def test_mmap_staging_pin_override_is_bounded(monkeypatch, override, inherited, expected, resident_only):
+    name = "VLLM_OMNI_DLO_PIN_STAGING_MEMORY"
+    monkeypatch.delenv(name, raising=False)
+    if override is not None:
+        monkeypatch.setenv(name, override)
+    hooks = (
+        []
+        if resident_only
+        else [SimpleNamespace(pin_memory=inherited, metadata={torch.float32: [{"numel": 4}, {"numel": 5}]})]
+    )
+    resident = SimpleNamespace(
+        pin_memory=inherited,
+        _states=[{"metadata": {torch.float32: [{"numel": 12}], torch.float16: [{"numel": 3}]}}],
+    )
+    allocations = []
+    empty = torch.empty
+
+    def allocate(numel, *, dtype, device="cpu", pin_memory=None):
+        if pin_memory is not None:
+            allocations.append((numel, dtype, device, pin_memory))
+        return empty(numel, dtype=dtype, device=device)
+
+    monkeypatch.setattr(torch, "empty", allocate)
+    staging = DistributedLayerwiseOffloadBackend._allocate_shared_cpu_staging_buffers(hooks, resident)
+    assert len(staging) == 2
+    assert allocations == [
+        (12, torch.float32, "cpu", expected),
+        (3, torch.float16, "cpu", expected),
+        (12, torch.float32, "cpu", expected),
+        (3, torch.float16, "cpu", expected),
+    ]
+    assert resident.pin_memory is inherited
+    assert all(hook.pin_memory is inherited for hook in hooks)
+
+
+@pytest.mark.parametrize("override", ["", "true", "2", "-1"])
+def test_mmap_staging_rejects_invalid_pin_override(monkeypatch, override):
+    monkeypatch.setenv("VLLM_OMNI_DLO_PIN_STAGING_MEMORY", override)
+    allocate = Mock()
+    monkeypatch.setattr(torch, "empty", allocate)
+    with pytest.raises(ValueError, match="VLLM_OMNI_DLO_PIN_STAGING_MEMORY"):
+        DistributedLayerwiseOffloadBackend._allocate_shared_cpu_staging_buffers([])
+    allocate.assert_not_called()
+
+
+def test_mmap_staging_pin_failure_propagates(monkeypatch):
+    monkeypatch.setenv("VLLM_OMNI_DLO_PIN_STAGING_MEMORY", "1")
+    hook = SimpleNamespace(pin_memory=False, metadata={torch.float32: [{"numel": 4}]})
+    monkeypatch.setattr(torch, "empty", Mock(side_effect=RuntimeError("pin allocation failed")))
+    with pytest.raises(RuntimeError, match="pin allocation failed"):
+        DistributedLayerwiseOffloadBackend._allocate_shared_cpu_staging_buffers([hook])
+    assert hook.pin_memory is False
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_mmap_deferred_pack_dependency_order(monkeypatch, patched_offload_runtime, defer):
+    monkeypatch.setenv("VLLM_OMNI_DLO_DEFER_PREFETCH", "1" if defer else "0")
+    current, following = nn.Linear(2, 2, bias=False), nn.Linear(2, 2, bias=False)
+    expected = following.weight.detach().clone()
+    hook = DistributedLayerwiseOffloadHook(
+        following, torch.device("cpu"), None, 1, 0, pin_memory=False, rank_local_mmap=True
+    )
+    hook.initialize_hook(current)
+    hook.gpu_buffers = [{torch.float32: torch.empty(4)} for _ in range(2)]
+    hook.cpu_staging_buffers = [{torch.float32: torch.empty(4)} for _ in range(2)]
+    order = []
+    hook.copy_stream.wait_stream = lambda stream: order.append("wait_previous_compute")
+    pack = hook._pack_mmap_sources
+
+    def record_pack(*args):
+        order.append("pack")
+        return pack(*args)
+
+    monkeypatch.setattr(hook, "_pack_mmap_sources", record_pack)
+    hook.pre_forward(current)
+    assert order == (["wait_previous_compute"] if defer else ["wait_previous_compute", "pack"])
+    output = current(torch.ones(1, 2))
+    order.append("compute_submitted")
+    hook.post_forward(current, output)
+    assert order == (
+        ["wait_previous_compute", "compute_submitted", "pack"]
+        if defer
+        else ["wait_previous_compute", "pack", "compute_submitted"]
+    )
+    assert hook._deferred_prefetch_slot is None
+    torch.testing.assert_close(following.weight, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("defer", [False, True])
+@pytest.mark.parametrize("sizes", [(2,), (3,), (4,), (3, 4)])
+@pytest.mark.parametrize("skip", [False, True])
+def test_deferred_mmap_ring_outputs(monkeypatch, patched_offload_runtime, sizes, skip, defer):
+    # Exercise real hook registration, odd/even rings, group contamination,
+    # skipped predecessors and repeated forwards with the same two slots.
+    monkeypatch.setenv("VLLM_OMNI_DLO_DEFER_PREFETCH", "1")
+    monkeypatch.setenv("VLLM_OMNI_DLO_PIN_STAGING_MEMORY", "0")
+    monkeypatch.setenv("VLLM_OMNI_DLO_DEFER_PREFETCH", "1" if defer else "0")
+    backend = DistributedLayerwiseOffloadBackend(
+        OffloadConfig(strategy=OffloadStrategy.DISTRIBUTED_LAYER_WISE, pin_cpu_memory=False), torch.device("cpu")
+    )
+    backend._using_rank_local_mmap = True
+    groups = [[nn.Linear(2, 2, bias=False) for _ in range(size)] for size in sizes]
+    weights = [[block.weight.detach().clone() for block in group] for group in groups]
+    for group in groups:
+        backend._install_hook_group(group, "dit", use_dit_mmap=True)
+    hooks = [hook for group in backend._all_hook_groups for hook in group]
+    gpu = backend._allocate_shared_buffers(hooks)
+    cpu = backend._allocate_shared_cpu_staging_buffers(hooks)
+    cpu_events, owners, group_ids = [None, None], [-1, -1], [-1, -1]
+    for group_id, ring in enumerate(backend._all_hook_groups):
+        for hook in ring:
+            hook.gpu_buffers, hook.cpu_staging_buffers = gpu, cpu
+            hook.cpu_staging_events = cpu_events
+            hook._shared_slot_owner, hook._shared_slot_group = owners, group_ids
+            hook._group_id = group_id
+    for iteration in range(3):
+        for group, reference in zip(groups, weights, strict=True):
+            x = torch.tensor([[0.25, -0.5]])
+            expected = x.clone()
+            for index, (block, weight) in enumerate(zip(group, reference, strict=True)):
+                if skip and iteration == 1 and index == 1:
+                    continue
+                x = block(x)
+                expected = torch.nn.functional.linear(expected, weight)
+            torch.testing.assert_close(x, expected, rtol=0, atol=0)
+
+
+def test_deferred_prefetch_clears_abandoned_forward(monkeypatch, patched_offload_runtime):
+    monkeypatch.setenv("VLLM_OMNI_DLO_DEFER_PREFETCH", "1")
+    block = nn.Linear(2, 2, bias=False)
+    hook = DistributedLayerwiseOffloadHook(
+        nn.Linear(2, 2, bias=False), torch.device("cpu"), None, 1, 0, pin_memory=False, rank_local_mmap=True
+    )
+    hook.initialize_hook(block)
+    hook.pre_forward(block)
+    assert hook._deferred_prefetch_slot == 1
+    # No post_forward after an exception. A subsequent forward must replace
+    # the stale intent and establish a fresh slot dependency.
+    hook.current_slot = 1
+    hook.pre_forward(block)
+    assert hook._deferred_prefetch_slot == 0

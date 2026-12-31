@@ -31,6 +31,7 @@ import torch.distributed
 from torch import nn
 from vllm.logger import init_logger
 
+from vllm_omni.diffusion import envs
 from vllm_omni.diffusion.hooks import HookRegistry, ModelHook
 from vllm_omni.diffusion.model_loader.host_weight_plan import (
     HostWeightPlan,
@@ -161,6 +162,9 @@ class DistributedLayerwiseOffloadHook(ModelHook):
         self.pin_memory = pin_memory
         self.rank_local_mmap = rank_local_mmap
         self.registered_mmap = False
+        # Keep mmap packing out of the current block's kernel submission path.
+        self.defer_mmap_prefetch = envs.VLLM_OMNI_DLO_DEFER_PREFETCH
+        self._deferred_prefetch_slot: int | None = None
         self.tensor_transforms = tensor_transforms or {}
 
         self._materialization_probe = materialization_probe_tensor
@@ -613,14 +617,17 @@ class DistributedLayerwiseOffloadHook(ModelHook):
                     ).copy_(source, non_blocking=async_copy)
 
     @torch.compiler.disable
-    def prefetch_layer(self, slot: int, non_blocking: bool = True) -> None:
+    def prefetch_layer(self, slot: int, non_blocking: bool = True, *, wait_for_compute: bool = True) -> None:
         """Prepare next block's weights into the shared device buffer for *slot*.
 
         Uses the pre-allocated ``self.gpu_buffers[slot]`` instead of
         allocating fresh tensors every layer.  This enforces the fixed
         double-buffer memory bound (exactly 2 blocks on device).
+        ``wait_for_compute=False`` requires the caller to have queued that
+        dependency before submitting current-block compute.
         """
-        self.copy_stream.wait_stream(current_omni_platform.current_stream())
+        if wait_for_compute:
+            self.copy_stream.wait_stream(current_omni_platform.current_stream())
 
         evt = current_omni_platform.Event()
         gpu_weights = self.gpu_buffers[slot]
@@ -801,6 +808,9 @@ class DistributedLayerwiseOffloadHook(ModelHook):
     # ------------------------------------------------------------------ #
 
     def pre_forward(self, module: nn.Module, *args: Any, **kwargs: Any) -> tuple[tuple, dict]:
+        # A failed forward may have left a deferred slot, but no copy was
+        # submitted. Re-establish its dependency from the current stream below.
+        self._deferred_prefetch_slot = None
         # Dynamic slot tracking: read current_slot from the previous hook's
         # _prefetched_slot (the slot where this block's data was actually
         # loaded).  This corrects the initial i%2 assignment for odd block
@@ -821,7 +831,11 @@ class DistributedLayerwiseOffloadHook(ModelHook):
         if self._is_group_first and self._prev_hook is not None:
             slot_contaminated = True
             if self._shared_slot_group is not None:
-                slot_contaminated = weights_overwritten or self._shared_slot_group[self.current_slot] != self._group_id
+                slot_contaminated = (
+                    weights_overwritten
+                    or not self.is_materialized
+                    or self._shared_slot_group[self.current_slot] != self._group_id
+                )
             if slot_contaminated:
                 # Another group (or no group) wrote to our slot — re-fetch
                 self._prev_hook.prefetch_layer(self.current_slot, non_blocking=False)
@@ -840,11 +854,23 @@ class DistributedLayerwiseOffloadHook(ModelHook):
         # waits for weights before reading them.  The redundant wait_event
         # caused cascading NPU stream synchronization stalls (~10ms/layer).
         next_slot = 1 - self.current_slot
-        self.prefetch_layer(next_slot, non_blocking=True)
+        if self.defer_mmap_prefetch and self.rank_local_mmap and not self.registered_mmap:
+            # Capture only the preceding block's compute dependency. Adding
+            # this wait in post_forward would serialize H2D behind THIS block.
+            self.copy_stream.wait_stream(current_omni_platform.current_stream())
+            self._deferred_prefetch_slot = next_slot
+        else:
+            self.prefetch_layer(next_slot, non_blocking=True)
 
         return args, kwargs
 
     def post_forward(self, module: nn.Module, output: Any) -> Any:
+        slot = self._deferred_prefetch_slot
+        self._deferred_prefetch_slot = None
+        if slot is not None:
+            # Current block kernels are now queued, so CPU mmap packing can
+            # overlap their execution without a background thread or new slots.
+            self.prefetch_layer(slot, non_blocking=True, wait_for_compute=False)
         self.offload_layer()
         return output
 
@@ -1019,7 +1045,7 @@ class PinnedResidentLayerGroup:
                         non_blocking=True,
                     )
                     continue
-                if self.rank_local_mmap:
+                if self.rank_local_mmap and not state["cpu_shards"]:
                     slot = index % 2
                     previous_copy = self._cpu_staging_events[slot]
                     if previous_copy is not None:
@@ -1041,7 +1067,7 @@ class PinnedResidentLayerGroup:
                         cpu_weight,
                         non_blocking=cpu_weight.is_pinned(),
                     )
-                if self.rank_local_mmap:
+                if self.rank_local_mmap and not state["cpu_shards"]:
                     slot_ready = current_omni_platform.Event()
                     slot_ready.record(self.copy_stream)
                     self._cpu_staging_events[slot] = slot_ready
@@ -1860,7 +1886,7 @@ class DistributedLayerwiseOffloadBackend(OffloadBackend):
                 self.copy_stream,
                 self.config.pin_cpu_memory,
                 rank_local_mmap=self._using_rank_local_mmap,
-                defer_staging=bool(self._all_hook_groups),
+                defer_staging=True,
                 tensor_transforms=self._mmap_transforms_by_tensor_id,
             )
             pipeline._dlo_residency_controller = self
@@ -1868,20 +1894,9 @@ class DistributedLayerwiseOffloadBackend(OffloadBackend):
 
         all_hooks = [hook for group in self._all_hook_groups for hook in group]
         self._configure_hwr_transfer(all_hooks)
+        self._prepack_rank_local_sources(all_hooks, self._resident_layer_group)
 
-        if not self._all_hook_groups:
-            self.enabled = bool(self._resident_blocks or self._encoder_modules or self._staged_components)
-            if self._using_mmap and not self.enabled:
-                self._release_mmap_handles()
-            return
-
-        # Unified allocation: 2 shared output buffers + 2 shared shard buffers
-        # sized to the max block across ALL module groups (gen_layers +
-        # language_model).  Groups execute sequentially, so 2 buffers suffice.
-        unified_buffers = self._allocate_shared_buffers(all_hooks)
-        allgather_hooks = [hook for hook in all_hooks if hook.dp_size > 1]
         mmap_hooks = [hook for hook in all_hooks if hook.rank_local_mmap]
-        unified_shard_buffers = self._allocate_shared_shard_buffers(allgather_hooks) if allgather_hooks else None
         unified_cpu_staging = None
         cpu_staging_events = None
         if self._using_rank_local_mmap and not self._using_registered_mmap:
@@ -1897,6 +1912,22 @@ class DistributedLayerwiseOffloadBackend(OffloadBackend):
                     buffers for buffers in unified_cpu_staging if buffers is not None
                 ]
                 self._resident_layer_group._cpu_staging_events = cpu_staging_events
+
+        # Resident-only mmap plans also need the bounded host slots above:
+        # allocate them after registration preflight and honor the staging pin
+        # override even when there are no streaming hooks.
+        if not self._all_hook_groups:
+            self.enabled = bool(self._resident_blocks or self._encoder_modules or self._staged_components)
+            if self._using_mmap and not self.enabled:
+                self._release_mmap_handles()
+            return
+
+        # Unified allocation: 2 shared output buffers + 2 shared shard buffers
+        # sized to the max block across ALL module groups (gen_layers +
+        # language_model). Groups execute sequentially, so 2 buffers suffice.
+        unified_buffers = self._allocate_shared_buffers(all_hooks)
+        allgather_hooks = [hook for hook in all_hooks if hook.dp_size > 1]
+        unified_shard_buffers = self._allocate_shared_shard_buffers(allgather_hooks) if allgather_hooks else None
 
         # Shared slot-group tracker: _shared_slot_group[slot] = group_id
         # that last wrote to that slot.  Group-first hooks use this to
@@ -2167,6 +2198,70 @@ class DistributedLayerwiseOffloadBackend(OffloadBackend):
         return shared_buffers
 
     @staticmethod
+    def _prepack_rank_local_sources(
+        hooks: list[DistributedLayerwiseOffloadHook],
+        resident_group: PinnedResidentLayerGroup | None = None,
+    ) -> None:
+        """Optionally retain immutable packed host weights within a worker budget.
+
+        Cache whole layers in traversal order until the budget is exhausted;
+        oversized layers continue using the bounded mmap staging path. Allocate
+        and fill the selected caches before changing any hook, so allocation
+        failure leaves every hook on its original path.
+        """
+        raw_budget = envs.VLLM_OMNI_DLO_CPU_PREPACK_GIB
+        try:
+            budget_gib = int(raw_budget)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("VLLM_OMNI_DLO_CPU_PREPACK_GIB must be a non-negative integer") from exc
+        if budget_gib < 0:
+            raise ValueError("VLLM_OMNI_DLO_CPU_PREPACK_GIB must be a non-negative integer")
+        if budget_gib == 0:
+            return
+        candidates = [hook for hook in hooks if hook.rank_local_mmap and not hook.registered_mmap]
+        resident_states = (
+            resident_group._states
+            if resident_group is not None and resident_group.rank_local_mmap and not resident_group.registered_mmap
+            else []
+        )
+        # Streaming layers get priority; resident layers consume only the
+        # remaining worker budget. Both paths commit after every pack succeeds.
+        entries = [(hook, hook.metadata, hook.cpu_sources) for hook in candidates]
+        entries.extend((state, state["metadata"], state["cpu_sources"]) for state in resident_states)
+        selected = []
+        required_bytes = 0
+        for owner, metadata, sources in entries:
+            layer_bytes = sum(
+                sum(meta["numel"] for meta in metas) * _dtype_size(dtype) for dtype, metas in metadata.items()
+            )
+            if required_bytes + layer_bytes <= budget_gib * 1024**3:
+                selected.append((owner, metadata, sources))
+                required_bytes += layer_bytes
+        packed = []
+        for owner, metadata, sources in selected:
+            buffers = {
+                dtype: torch.empty(sum(meta["numel"] for meta in metas), dtype=dtype, device="cpu", pin_memory=True)
+                for dtype, metas in metadata.items()
+            }
+            weights = DistributedLayerwiseOffloadHook._pack_mmap_sources(sources, metadata, buffers)
+            if any(weight.numel() and not weight.is_pinned() for weight in weights.values()):
+                raise RuntimeError("DLO CPU prepack requires pinned host buffers")
+            packed.append((owner, weights))
+        for owner, weights in packed:
+            if isinstance(owner, dict):
+                owner["cpu_shards"] = weights
+            else:
+                owner.cpu_shards = weights
+                owner.rank_local_mmap = False
+        logger.info(
+            "DLO CPU prepack retained %.2f GiB in %d/%d immutable layer caches (worker budget=%d GiB)",
+            required_bytes / 1024**3,
+            len(packed),
+            len(entries),
+            budget_gib,
+        )
+
+    @staticmethod
     def _allocate_shared_cpu_staging_buffers(
         hooks: list[DistributedLayerwiseOffloadHook],
         resident_group: PinnedResidentLayerGroup | None = None,
@@ -2184,6 +2279,13 @@ class DistributedLayerwiseOffloadBackend(OffloadBackend):
                     max_sizes[dtype] = max(max_sizes.get(dtype, 0), total)
 
         pin_memory = hooks[0].pin_memory if hooks else bool(resident_group and resident_group.pin_memory)
+        # Pin only the bounded transport slots, independently of full-model
+        # host storage. Existing copy events protect asynchronous slot reuse.
+        staging_pin = envs.VLLM_OMNI_DLO_PIN_STAGING_MEMORY
+        if staging_pin not in (None, "0", "1"):
+            raise ValueError("VLLM_OMNI_DLO_PIN_STAGING_MEMORY must be 0, 1, or unset")
+        if staging_pin is not None:
+            pin_memory = staging_pin == "1"
         shared_staging: list[dict[torch.dtype, torch.Tensor] | None] = [None, None]
         for slot in range(2):
             buffers: dict[torch.dtype, torch.Tensor] = {}

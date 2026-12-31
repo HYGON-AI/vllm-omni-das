@@ -161,7 +161,12 @@ The host backing may be either a loader-approved checkpoint mapping or
 ordinary runtime tensors.
 
 For direct mmap, each process retains immutable safetensors views and uses two
-bounded pinned host staging slots. Processes on the same node that map the same
+bounded host staging slots. By default they inherit the offload pin policy;
+`VLLM_OMNI_DLO_PIN_STAGING_MEMORY=1` pins only these slots, independently of
+full-model host storage, and `0` forces pageable slots. Slot-reuse events must
+complete before CPU packing overwrites a slot used by an asynchronous H2D copy.
+This override does not change the registered-mapping path.
+Processes on the same node that map the same
 files share physical checkpoint pages through the OS page cache. This removes
 the persistent private full-model copy per pure-DP process, but each process
 still packs and transfers every complete block. Sharing is node-local; each
@@ -568,3 +573,35 @@ change the Phase A direct-mmap TP1 support boundary.
   the Phase A shared-mmap support scope.
 - Prefer **HSDP alone** for production HSDP deployments until the combined
   HSDP + DLO no-AllGather path has broader end-to-end coverage.
+
+## Optional pinned host prepack cache
+
+`VLLM_OMNI_DLO_CPU_PREPACK_GIB` enables an immutable pinned CPU cache for
+streamed and resident rank-local mmap layers. The default `0` preserves the
+two-slot host staging path. A positive integer sets the packed tensor budget
+in GiB **per worker**, not per node. Multiply the requested data size by the
+number of workers when sizing node memory; pinned allocator overhead,
+auxiliary encoders and other process memory are additional.
+
+The backend selects whole streamed layers first, then resident layers using
+the remaining budget. Layers that do not fit retain bounded mmap staging;
+later smaller layers can still be cached. Selected layers are packed once
+during startup, preserving dtype, shape and physical strides. Streamed layers
+copy directly from this cache to the existing two device slots. Resident
+layers reuse the cached layout across loads; their device lifetime remains
+controlled by the pipeline's residency controller. Registered HWR direct-H2D
+sources retain their existing path.
+
+Caching removes repeated CPU packing, but does not reduce H2D bytes, add a DLO
+collective or cache auxiliary encoders. Selection precedes allocation, and all
+selected allocations and packs complete before any streamed hook or resident
+state switches to the cache. Invalid budgets and pinning failures fail startup
+without partially converting either path. The cap accounts for packed tensor
+data, not allocator overhead or total process memory.
+
+This is an explicit host-memory tradeoff, with potentially substantial startup
+cost. It requires immutable base weights while the cache is active. Disable
+and rebuild offload state after changing base weights; do not use the cache
+with live in-place base-weight updates. Setting the variable back to `0` for
+the next server start restores bounded host staging. Benchmark the actual
+model and workload before choosing a cache budget.
