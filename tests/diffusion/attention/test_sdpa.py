@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
+from unittest.mock import patch
+
 import pytest
 import torch
 
@@ -32,6 +34,37 @@ def test_sdpa_gqa_custom_op_returns_contiguous_bshd(value_dim, masked):
     assert output.is_contiguous()
     assert output.flatten(2).untyped_storage().data_ptr() == output.untyped_storage().data_ptr()
     torch.testing.assert_close(output, expected)
+
+
+@pytest.mark.parametrize("query_len", [3, 6, 8])
+def test_sdpa_piecewise_matches_dense_mask(query_len):
+    impl = SDPAImpl(num_heads=2, head_size=8, softmax_scale=0.25, causal=False)
+    query = torch.randn(1, query_len, 2, 8)
+    key = torch.randn(1, 8, 2, 8)
+    value = torch.randn_like(key)
+    positions = torch.arange(8 - query_len, 8)[:, None]
+    keys = torch.arange(8)[None, :]
+    mask = (keys <= positions) | ((positions >= 3) & (positions < 6) & (keys < 6))
+    expected = torch.nn.functional.scaled_dot_product_attention(
+        query.transpose(1, 2), key.transpose(1, 2), value.transpose(1, 2), attn_mask=mask, scale=0.25
+    )
+    result = impl.forward_hip(query, key, value, AttentionMetadata(full_attn_spans=[[(3, 6)]]))
+    torch.testing.assert_close(result, expected.transpose(1, 2))
+
+
+def test_sdpa_explicit_mask_with_full_spans():
+    impl = SDPAImpl(num_heads=1, head_size=1, softmax_scale=1.0, causal=False)
+    query = torch.zeros(1, 2, 1, 1)
+    key = torch.zeros_like(query)
+    value = torch.tensor([1.0, 9.0]).reshape_as(query)
+    mask = torch.tensor([[True, False]])
+    expected = impl.forward_hip(query, key, value, AttentionMetadata(attn_mask=mask))
+    metadata = AttentionMetadata(attn_mask=mask, full_attn_spans=[[(0, 2)]])
+    with patch("vllm_omni.diffusion.attention.backends.utils.piecewise_attn.piecewise_attn") as piecewise:
+        actual = impl.forward_hip(query, key, value, metadata)
+        piecewise.assert_not_called()
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(actual, torch.ones_like(value))
 
 
 def test_sdpa_npu_packed_padding_matches_dense_mask():
