@@ -38,8 +38,13 @@ class Magi2MultiHeadMoE(NativeMagi2MultiHeadMoE):
                 and gather_ids.numel() * self.d_head * x_heads.element_size() <= MAX_ROUTE_OUTPUT_BYTES
             ):
                 return two_stage_mh_moe_forward(
-                    x_heads, gather_ids, sorted_probs, offsets,
-                    self.W_gate, self.W_up, self.W_down,
+                    x_heads,
+                    gather_ids,
+                    sorted_probs,
+                    offsets,
+                    self.W_gate,
+                    self.W_up,
+                    self.W_down,
                 )
             return triton_mh_moe_forward(
                 x_heads,
