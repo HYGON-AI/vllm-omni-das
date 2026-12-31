@@ -345,3 +345,19 @@ H2D completion before reuse; compute waits for component loading to finish.
 Profile annotations separate `MAGI2/aux_load`, `MAGI2/aux_compute`, and
 `MAGI2/aux_offload` by component class. Tune the size on the target host and
 include component loading in end-to-end timing.
+
+### MAGI-2 ROCm FlashAttention
+
+ROCm MAGI-2 selects its packed FlashAttention implementation directly from
+the model layers, without an external launcher patch. Shared discovery keeps
+Aiter first, then tries the DCU `flash_attn` package and its interface submodule.
+Dense attention does not require optional sparse kernels.
+
+The wrapper requests softmax LSE and applies the native learned-sink correction,
+including grouped-query attention and variable sequence lengths. It uses FA for
+FP16/BF16 device inputs. Host tensors, empty inputs, unsupported dtypes, missing
+FA and positive `softcap` retain the reference implementation. Positive softcap
+is excluded because the current DCU wheel has not passed MAGI-2 validation for
+that parameter. Kernel execution failures propagate instead of silently falling
+back. `MAGI2_DETERMINISTIC=1` is forwarded to FA. Compile configuration remains
+independent. Remove legacy launch-time attention overrides when using this path.
