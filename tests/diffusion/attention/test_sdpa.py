@@ -84,6 +84,22 @@ def test_sdpa_explicit_mask_with_full_spans():
     torch.testing.assert_close(actual, torch.ones_like(value))
 
 
+def test_sdpa_npu_packed_padding_rejects_piecewise_spans():
+    query = torch.zeros(1, 4, 1, 1)
+    metadata = AttentionMetadata(
+        full_attn_spans=[[(1, 3)]],
+        packed_padding=PackedPaddingMetadata(
+            q_length=3,
+            kv_length=3,
+            cu_seqlens_q=torch.tensor([0, 3], dtype=torch.int32),
+            cu_seqlens_k=torch.tensor([0, 3], dtype=torch.int32),
+        ),
+    )
+    impl = SDPAImpl(num_heads=1, head_size=1, softmax_scale=1.0, causal=False)
+    with pytest.raises(ValueError, match="full_attn_spans"):
+        impl.forward_npu(query, query, query, metadata)
+
+
 def test_sdpa_npu_packed_padding_matches_dense_mask():
     generator = torch.Generator().manual_seed(7)
     query = torch.randn(1, 9, 2, 8, generator=generator)

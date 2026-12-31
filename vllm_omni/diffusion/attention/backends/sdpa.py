@@ -426,6 +426,8 @@ class SDPAImpl(AttentionImpl):
         attn_metadata: AttentionMetadata | None = None,
     ) -> torch.Tensor:
         if attn_metadata is not None and attn_metadata.packed_padding is not None:
+            if attn_metadata.full_attn_spans is not None:
+                raise ValueError("NPU SDPA packed padding does not support full_attn_spans")
             if self.causal or attn_metadata.attn_mask is not None:
                 raise ValueError("NPU SDPA packed padding requires non-causal attention without an explicit mask")
             # The producer guarantees the [real, pad] layout; slice the padding
