@@ -25,7 +25,7 @@ jobs:
   build-wheel:
     name: Build HCU wheel
     runs-on: hygon-build
-    timeout-minutes: 180
+    timeout-minutes: 60
     container:
       image: ${{ vars.HCU_CI_IMAGE_V029 || format('{0}/jenkins/model_test_env/vllm:0.28.1rc1-latest', vars.HARBOR_SITE) }}
     defaults:
@@ -140,7 +140,7 @@ jobs:
     if: ${{ inputs.run_asr }}
     needs: build-wheel
     runs-on: hygon-bw1100-2card
-    timeout-minutes: 2880
+    timeout-minutes: 360
     container:
       image: ${{ vars.HCU_CI_IMAGE_V029 || format('{0}/jenkins/model_test_env/vllm:0.28.1rc1-latest', vars.HARBOR_SITE) }}
     defaults:
@@ -154,10 +154,10 @@ jobs:
       VLLM_HCU_REPOSITORY: 'https://github.com/HYGON-AI/vllm-plugin-das.git'
       VLLM_HCU_REF: 'v0.28.1-dev'
       VLLM_HCU_PINNED_COMMIT: '49beac0a6a993ab441717abee66faa8176c02720'
-      QWEN3_ACCURACY_ROOT: ${{ vars.QWEN3_ACCURACY_ROOT || '/qwen3_omni_accuracy_tests' }}
-      QWEN3_MODEL: ${{ vars.QWEN3_MODEL || '/DL_DATA/llm-models/Qwen/Qwen3-Omni-30B-A3B-Instruct' }}
-      WENET_MANIFEST_DIR: ${{ vars.WENET_MANIFEST_DIR || '/public5/AItest_0316/guochy1/qwen3-omni-ci-data' }}
-      WENET_DATA_ROOT: ${{ vars.WENET_DATA_ROOT || '/public5/AItest_0316/guochy1/qwen3-omni-ci-data/segments' }}
+      QWEN3_ACCURACY_ROOT: ${{ vars.QWEN3_ACCURACY_ROOT || '/public/share/qwen3_omni_accuracy_tests' }}
+      QWEN3_MODEL: ${{ vars.QWEN3_MODEL || '/public/opendas/DL_DATA/llm-models/Qwen/Qwen3-Omni-30B-A3B-Instruct' }}
+      WENET_MANIFEST_DIR: ${{ vars.WENET_MANIFEST_DIR || '/ci_public/vllm-omni-das/qwen3-omni-ci-data' }}
+      WENET_DATA_ROOT: ${{ vars.WENET_DATA_ROOT || '/ci_public/vllm-omni-das/qwen3-omni-ci-data/segments' }}
       # Full TEST_NET and TEST_MEETING, initially using the 0.25 calibrated limits.
       # Recalibrate these thresholds with the 0.29.0rc1 Omni wheel before treating them as final.
       WENET_SAMPLE_SIZE: '0'
@@ -223,7 +223,36 @@ jobs:
       - name: Run Qwen3-Omni ASR evaluation
         run: |
           set -euo pipefail
-          timeout -k 60s 47h bash "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/run_ci.sh"
+          if [[ -d /ci_public && -w /ci_public ]]; then
+            export PIP_CACHE_DIR="/ci_public/vllm-omni-das/pip-cache"
+            TMP_ROOT="/ci_public/vllm-omni-das/tmp"
+            export TMPDIR="${TMP_ROOT}/${CI_JOB_ID}"
+            mkdir -p "$PIP_CACHE_DIR" "$TMPDIR"
+            find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+            trap 'rm -rf "$TMPDIR"' EXIT
+            if [[ "$WENET_MANIFEST_DIR" == /ci_public/* ]] && { [[ ! -f "$WENET_MANIFEST_DIR/.ready" || ! -r "$WENET_MANIFEST_DIR/wenetspeech_test_net.jsonl" || ! -r "$WENET_MANIFEST_DIR/wenetspeech_test_meeting.jsonl" || ! -d "$WENET_DATA_ROOT" ]]; }; then
+              RAW_ROOT="${QWEN3_ACCURACY_ROOT}/WenetSpeech/datasets/data_untar"
+              if [[ -r "$RAW_ROOT/WenetSpeech.json" ]]; then
+                STAGE_DIR="${TMPDIR}/wenet-staging"
+                echo "Preparing WenetSpeech manifests in staging directory $STAGE_DIR"
+                mkdir -p "$STAGE_DIR/segments"
+                python -m pip install -r "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/requirements-ci.txt"
+                python "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/prepare_wenetspeech.py" \
+                  --json "$RAW_ROOT/WenetSpeech.json" \
+                  --data-root "$RAW_ROOT" \
+                  --output-dir "$STAGE_DIR" \
+                  --segment-dir "$STAGE_DIR/segments" \
+                  --sample-size "${WENET_SAMPLE_SIZE:-0}"
+                touch "$STAGE_DIR/.ready"
+                mkdir -p "$(dirname "$WENET_MANIFEST_DIR")"
+                if [[ ! -f "$WENET_MANIFEST_DIR/.ready" ]]; then
+                  rm -rf "$WENET_MANIFEST_DIR"
+                  mv "$STAGE_DIR" "$WENET_MANIFEST_DIR"
+                fi
+              fi
+            fi
+          fi
+          timeout -k 60s 340m bash "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/run_ci.sh"
 
       - name: Upload ASR reports
         if: ${{ always() }}
