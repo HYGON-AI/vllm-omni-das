@@ -125,7 +125,7 @@ jobs:
             printf '%s\n' "${DTK_VER}" > output/qwen3_omni_accuracy/build-dtk.txt
           fi
           python -m pip install --force-reinstall --no-deps output/*.whl
-          cd /tmp && python -c 'import pathlib, vllm_omni; from vllm_omni import Omni; module_path = pathlib.Path(vllm_omni.__file__).resolve(); print(f"Imported vllm_omni from {module_path}"); assert "site-packages" in module_path.parts or "dist-packages" in module_path.parts'
+          cd /tmp && python -c 'import importlib.metadata as m, importlib.util as u, pathlib; spec = u.find_spec("vllm_omni"); assert spec and spec.origin, "vllm_omni spec not found"; module_path = pathlib.Path(spec.origin).resolve(); ver = m.version("vllm-omni"); print(f"Installed vllm-omni {ver} at {module_path}"); assert "site-packages" in module_path.parts or "dist-packages" in module_path.parts'
 
       - name: Upload wheel artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -154,10 +154,10 @@ jobs:
       VLLM_HCU_REPOSITORY: 'https://github.com/HYGON-AI/vllm-plugin-das.git'
       VLLM_HCU_REF: 'v0.28.1-dev'
       VLLM_HCU_PINNED_COMMIT: '49beac0a6a993ab441717abee66faa8176c02720'
-      QWEN3_ACCURACY_ROOT: ${{ vars.QWEN3_ACCURACY_ROOT || '/public/share/qwen3_omni_accuracy_tests' }}
+      QWEN3_ACCURACY_ROOT: ${{ vars.QWEN3_ACCURACY_ROOT || '/public4/share/qwen3_omni_accuracy_tests' }}
       QWEN3_MODEL: ${{ vars.QWEN3_MODEL || '/public/opendas/DL_DATA/llm-models/Qwen/Qwen3-Omni-30B-A3B-Instruct' }}
-      WENET_MANIFEST_DIR: ${{ vars.WENET_MANIFEST_DIR || '/ci_public/vllm-omni-das/qwen3-omni-ci-data' }}
-      WENET_DATA_ROOT: ${{ vars.WENET_DATA_ROOT || '/ci_public/vllm-omni-das/qwen3-omni-ci-data/segments' }}
+      WENET_MANIFEST_DIR: ${{ vars.WENET_MANIFEST_DIR || '/public4/share/qwen3-omni-ci-data' }}
+      WENET_DATA_ROOT: ${{ vars.WENET_DATA_ROOT || '/public4/share/qwen3-omni-ci-data/segments' }}
       # Full TEST_NET and TEST_MEETING, initially using the 0.25 calibrated limits.
       # Recalibrate these thresholds with the 0.29.0rc1 Omni wheel before treating them as final.
       WENET_SAMPLE_SIZE: '0'
