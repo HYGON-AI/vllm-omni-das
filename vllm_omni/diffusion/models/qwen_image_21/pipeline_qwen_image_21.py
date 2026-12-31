@@ -332,6 +332,19 @@ class QwenImage21Pipeline(
         prefix: str = "",
     ):
         super().__init__()
+        from vllm_omni.quantization.hygon_fp8 import QwenImage21HygonFp8Config
+
+        transformer_quant = resolve_component_quant_config(od_config.quantization_config, "transformer")
+        if (
+            isinstance(transformer_quant, QwenImage21HygonFp8Config)
+            and od_config.lora_backend == "distill"
+            and od_config.lora_path
+        ):
+            raise ValueError(
+                "Qwen-Image 2.1 online per_channel_hygon_qwen_image_21 FP8 cannot fuse distill LoRA "
+                "after quantization. "
+                "Merge the adapter into the floating-point checkpoint before loading it with FP8."
+            )
         self.od_config = od_config
         self.parallel_config = od_config.parallel_config
         # Model-level sampling grid from model_index.json (diffusers PR
@@ -413,7 +426,7 @@ class QwenImage21Pipeline(
         transformer_kwargs = get_transformer_config_kwargs(od_config.tf_model_config, QwenImage21Transformer2DModel)
         self.transformer = QwenImage21Transformer2DModel(
             od_config=od_config,
-            quant_config=resolve_component_quant_config(od_config.quantization_config, "transformer"),
+            quant_config=transformer_quant,
             **transformer_kwargs,
         )
         self.processor = from_pretrained_with_prefetch(

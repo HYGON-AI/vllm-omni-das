@@ -21,7 +21,7 @@ jobs:
   build-wheel:
     name: Build HCU wheel
     runs-on: hygon-build
-    timeout-minutes: 180
+    timeout-minutes: 60
     container:
       image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm@sha256:586b8a8f22a7c877d2cd8b4b7f9c4dc5679e68d11ffff60146a529e9430a782f', vars.HARBOR_SITE) }}
     defaults:
@@ -224,7 +224,7 @@ jobs:
     name: Qwen3-Omni ASR (WenetSpeech)
     needs: [build-wheel, hcu-runtime-check]
     runs-on: hygon-bw1100-2card
-    timeout-minutes: 2880
+    timeout-minutes: 360
     container:
       image: ${{ vars.HCU_CI_IMAGE_V033 || format('{0}/hcu/base_env/vllm@sha256:586b8a8f22a7c877d2cd8b4b7f9c4dc5679e68d11ffff60146a529e9430a782f', vars.HARBOR_SITE) }}
     defaults:
@@ -235,12 +235,12 @@ jobs:
       CI_PROJECT_DIR: ${{ github.workspace }}
       CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       VLLM_ROCM_USE_AITER_MOE: '1'
-      QWEN3_MODEL: ${{ vars.QWEN3_MODEL || '/DL_DATA/llm-models/Qwen/Qwen3-Omni-30B-A3B-Instruct' }}
-      QWEN3_ACCURACY_ROOT: ${{ vars.QWEN3_ACCURACY_ROOT || '/qwen3_omni_accuracy_tests' }}
+      QWEN3_MODEL: ${{ vars.QWEN3_MODEL || '/public/opendas/DL_DATA/llm-models/Qwen/Qwen3-Omni-30B-A3B-Instruct' }}
+      QWEN3_ACCURACY_ROOT: ${{ vars.QWEN3_ACCURACY_ROOT || '/public/share/qwen3_omni_accuracy_tests' }}
       QWEN3_INIT_TIMEOUT: '7200'
       QWEN3_STAGE_INIT_TIMEOUT: '7200'
-      WENET_MANIFEST_DIR: ${{ vars.WENET_MANIFEST_DIR || '/public5/AItest_0316/guochy1/qwen3-omni-ci-data' }}
-      WENET_DATA_ROOT: ${{ vars.WENET_DATA_ROOT || '/public5/AItest_0316/guochy1/qwen3-omni-ci-data/segments' }}
+      WENET_MANIFEST_DIR: ${{ vars.WENET_MANIFEST_DIR || '/ci_public/vllm-omni-das/qwen3-omni-ci-data' }}
+      WENET_DATA_ROOT: ${{ vars.WENET_DATA_ROOT || '/ci_public/vllm-omni-das/qwen3-omni-ci-data/segments' }}
       WENET_SAMPLE_SIZE: '0'
       # Retain the prior CI regression limits until a 0.33 baseline is approved.
       WENET_NET_MAX_CER: '0.0672'
@@ -273,7 +273,36 @@ jobs:
           : "${PYPI_URL:?Set PYPI_URL in repository/organization variables}"
           export PIP_INDEX_URL="${PYPI_URL%/}/nightly/dtk2610/+simple/"
           export PIP_TRUSTED_HOST="$(python -c 'import os, urllib.parse; print(urllib.parse.urlparse(os.environ["PYPI_URL"]).hostname)')"
-          timeout -k 60s 47h bash "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/run_ci.sh"
+          if [[ -d /ci_public && -w /ci_public ]]; then
+            export PIP_CACHE_DIR="/ci_public/vllm-omni-das/pip-cache"
+            TMP_ROOT="/ci_public/vllm-omni-das/tmp"
+            export TMPDIR="${TMP_ROOT}/${CI_JOB_ID}"
+            mkdir -p "$PIP_CACHE_DIR" "$TMPDIR"
+            find "$TMP_ROOT" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+            trap 'rm -rf "$TMPDIR"' EXIT
+            if [[ "$WENET_MANIFEST_DIR" == /ci_public/* ]] && { [[ ! -f "$WENET_MANIFEST_DIR/.ready" || ! -r "$WENET_MANIFEST_DIR/wenetspeech_test_net.jsonl" || ! -r "$WENET_MANIFEST_DIR/wenetspeech_test_meeting.jsonl" || ! -d "$WENET_DATA_ROOT" ]]; }; then
+              RAW_ROOT="${QWEN3_ACCURACY_ROOT}/WenetSpeech/datasets/data_untar"
+              if [[ -r "$RAW_ROOT/WenetSpeech.json" ]]; then
+                STAGE_DIR="${TMPDIR}/wenet-staging"
+                echo "Preparing WenetSpeech manifests in staging directory $STAGE_DIR"
+                mkdir -p "$STAGE_DIR/segments"
+                python -m pip install -r "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/requirements-ci.txt"
+                python "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/prepare_wenetspeech.py" \
+                  --json "$RAW_ROOT/WenetSpeech.json" \
+                  --data-root "$RAW_ROOT" \
+                  --output-dir "$STAGE_DIR" \
+                  --segment-dir "$STAGE_DIR/segments" \
+                  --sample-size "${WENET_SAMPLE_SIZE:-0}"
+                touch "$STAGE_DIR/.ready"
+                mkdir -p "$(dirname "$WENET_MANIFEST_DIR")"
+                if [[ ! -f "$WENET_MANIFEST_DIR/.ready" ]]; then
+                  rm -rf "$WENET_MANIFEST_DIR"
+                  mv "$STAGE_DIR" "$WENET_MANIFEST_DIR"
+                fi
+              fi
+            fi
+          fi
+          timeout -k 60s 340m bash "$CI_PROJECT_DIR/output/qwen3_omni_accuracy/run_ci.sh"
 
       - name: Upload ASR reports
         if: ${{ always() }}
