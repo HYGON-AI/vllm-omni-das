@@ -308,7 +308,6 @@ Models may declare an `OffloadPlan` instead of embedding offload logic:
 ```python
 from vllm_omni.diffusion.offloader import OffloadPlan
 
-
 class MyPipeline(nn.Module):
     _dit_modules = ["transformer"]
     _encoder_modules = ["prompt_model"]
@@ -374,3 +373,68 @@ the current BF16 final-layout path.
 
 See the [Cosmos3 DistOffload recipe](https://github.com/vllm-project/vllm-omni/blob/main/recipes/cosmos3/Cosmos3-DistOffload.md)
 for an end-to-end example.
+
+## Bounded staging and CPU threads
+
+For rank-local checkpoint mmap DLO, set
+`VLLM_OMNI_DLO_PIN_STAGING_MEMORY=1` to pin only the two shared CPU staging
+slots. This permits asynchronous H2D without pinning the full model. Per-worker
+staging capacity is twice the largest block size for each dtype, including
+resident blocks. Pin allocation errors propagate; there is no silent pageable
+fallback. Set `0` to force pageable staging, or leave it unset to preserve the
+existing offload pin policy. Registered mappings and AllGather shard buffers
+are unaffected.
+
+The ordinary `OMP_NUM_THREADS` setting controls each worker's CPU thread count.
+Tune it for the host and number of workers; a container default of one thread
+per host core can oversubscribe the machine when inherited by every worker.
+For example, compare `OMP_NUM_THREADS=8` against your deployment's current value
+after warmup. Eight is a tuning example, not a universal default.
+
+These settings do not enable `torch.compile`; compilation and DLO transport
+are independent. Benchmark without profiler overhead and validate the intended
+frame count and denoising steps.
+
+### Defer mmap packing until current compute is queued
+
+`VLLM_OMNI_DLO_DEFER_PREFETCH=1` moves the next block's bounded mmap staging
+from `pre_forward` to `post_forward`. Current block kernels can then execute
+while the host packs the next block. The copy stream captures the preceding
+compute dependency in `pre_forward`, so the next H2D does not wait for current
+compute to finish. Host-slot H2D completion events still protect staging reuse.
+This opt-in control retains two host slots and two device slots; it creates no
+background threads or full-model host copies. AllGather and registered direct
+H2D paths retain their existing scheduling. Measure warmed request latency and
+GPU activity on the target platform before enabling it in a deployment.
+
+## Optional pinned host prepack cache
+
+`VLLM_OMNI_DLO_CPU_PREPACK_GIB` enables an immutable pinned CPU cache for
+streamed and resident rank-local mmap layers. The default `0` preserves the
+two-slot host staging path. A positive integer sets the packed tensor budget
+in GiB **per worker**, not per node. Multiply the requested data size by the
+number of workers when sizing node memory; pinned allocator overhead,
+auxiliary encoders and other process memory are additional.
+
+The backend selects whole streamed layers first, then resident layers using
+the remaining budget. Layers that do not fit retain bounded mmap staging;
+later smaller layers can still be cached. Selected layers are packed once
+during startup, preserving dtype, shape and physical strides. Streamed layers
+copy directly from this cache to the existing two device slots. Resident
+layers reuse the cached layout across loads; their device lifetime remains
+controlled by the pipeline's residency controller. Registered HWR direct-H2D
+sources retain their existing path.
+
+Caching removes repeated CPU packing, but does not reduce H2D bytes, add a DLO
+collective or cache auxiliary encoders. Selection precedes allocation, and all
+selected allocations and packs complete before any streamed hook or resident
+state switches to the cache. Invalid budgets and pinning failures fail startup
+without partially converting either path. The cap accounts for packed tensor
+data, not allocator overhead or total process memory.
+
+This is an explicit host-memory tradeoff, with potentially substantial startup
+cost. It requires immutable base weights while the cache is active. Disable
+and rebuild offload state after changing base weights; do not use the cache
+with live in-place base-weight updates. Setting the variable back to `0` for
+the next server start restores bounded host staging. Benchmark the actual
+model and workload before choosing a cache budget.

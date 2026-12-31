@@ -16,6 +16,9 @@ if TYPE_CHECKING:
     CUDA_HOME: str | None = None
     LOCAL_RANK: int = 0
     VLLM_OMNI_FUSED_QK_NORM_ROPE_MIN_TOKENS: str | None = None
+    VLLM_OMNI_DLO_PIN_STAGING_MEMORY: str | None = None
+    VLLM_OMNI_DLO_DEFER_PREFETCH: bool = False
+    VLLM_OMNI_DLO_CPU_PREPACK_GIB: str = "0"
 
 environment_variables: dict[str, Callable[[], Any]] = {
     # ================== Runtime Env Vars ==================
@@ -29,6 +32,13 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # local rank of the process in the distributed setting, used to determine
     # the GPU device id
     "LOCAL_RANK": lambda: int(os.environ.get("LOCAL_RANK", "0")),
+    # Queue current block compute before staging the next rank-local mmap block.
+    "VLLM_OMNI_DLO_DEFER_PREFETCH": lambda: os.getenv("VLLM_OMNI_DLO_DEFER_PREFETCH", "0") == "1",
+    # Opt-in per-worker pinned prepack cache; zero retains bounded mmap staging.
+    "VLLM_OMNI_DLO_CPU_PREPACK_GIB": lambda: os.getenv("VLLM_OMNI_DLO_CPU_PREPACK_GIB", "0"),
+    # Override only the two bounded rank-local mmap staging slots.
+    # Unset inherits the offload pin policy; the allocator validates 0/1.
+    "VLLM_OMNI_DLO_PIN_STAGING_MEMORY": lambda: os.environ.get("VLLM_OMNI_DLO_PIN_STAGING_MEMORY"),
     # Minimum rotary-table span (B*S positions) at which consumers of the shared
     # fused_qk_norm_rope op take the fused path instead of their eager chain;
     # "0" = always fuse; unset = each consumer's own measured default. Raw
