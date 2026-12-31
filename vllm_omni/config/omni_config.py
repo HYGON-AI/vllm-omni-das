@@ -107,7 +107,7 @@ _DIFFUSION_SHARED_ONLY_ENGINE_FIELDS = frozenset({"kv_cache_dtype", "seed"})
 # Global CLI inputs that are not EngineArgs/deploy fields but still target the
 # stages that own them (``--no-guardrails`` rides on ``model_config``). Stages
 # that do not own them skip them silently instead of rejecting the flag.
-_OWNER_ONLY_GLOBAL_STAGE_CLI_FIELDS = frozenset({"model_config"})
+_OWNER_ONLY_GLOBAL_STAGE_CLI_FIELDS = frozenset({"model_config", "pin_cpu_memory"})
 
 
 class _QuantizationEngineOverrides(TypedDict, total=False):
