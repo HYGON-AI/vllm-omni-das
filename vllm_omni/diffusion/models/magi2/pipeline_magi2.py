@@ -462,6 +462,7 @@ class _Magi2StagedComponent(nn.Module):
         device: str | torch.device,
         *,
         pin_memory: bool,
+        staging_buffer_bytes: int = 0,
     ) -> None:
         super().__init__()
         self.module = module
@@ -469,6 +470,7 @@ class _Magi2StagedComponent(nn.Module):
             module,
             torch.device(device),
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
 
     def load_to_device(self) -> None:
@@ -519,6 +521,7 @@ class Magi2Pipeline(
         "audio_decoder",
     ]
     _offload_plan: ClassVar[OffloadPlan] = OffloadPlan(
+        resident_dit_paths=frozenset({"transformer"}),
         on_demand_component_paths=frozenset(
             {
                 "text_encoder",
@@ -526,7 +529,7 @@ class Magi2Pipeline(
                 "video_decoder",
                 "audio_decoder",
             }
-        )
+        ),
     )
 
     @staticmethod
@@ -650,25 +653,33 @@ class Magi2Pipeline(
                 video_decoder = nn.Identity()
 
         pin_memory = bool(getattr(od_config, "pin_cpu_memory", True))
+        staging_mb = int((od_config.custom_pipeline_args or {}).get("magi2_aux_staging_buffer_mb", 0))
+        if staging_mb < 0:
+            raise ValueError("magi2_aux_staging_buffer_mb must be non-negative")
+        staging_buffer_bytes = staging_mb * 1024**2
         self.text_encoder = _Magi2StagedComponent(
             text_encoder,
             self.device_str,
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
         self.image_vae = _Magi2StagedComponent(
             image_vae,
             self.device_str,
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
         self.video_decoder = _Magi2StagedComponent(
             video_decoder,
             self.device_str,
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
         self.audio_decoder = _Magi2StagedComponent(
             audio_decoder,
             self.device_str,
             pin_memory=pin_memory,
+            staging_buffer_bytes=staging_buffer_bytes,
         )
 
         self.video_processor = VideoProcessor(vae_scale_factor=2 * MAGI2_GENERATION_CONFIG.video_vae_stride[1])
@@ -716,6 +727,12 @@ class Magi2Pipeline(
             dynamic=self.od_config.diffusion_compile_dynamic,
             options={"emulate_precision_casts": True},
         )
+        logger.info(
+            "MAGI-2 regional torch.compile configured: fullgraph=True, dynamic=%s, "
+            "emulate_precision_casts=True. Graph compilation is lazy on first use; "
+            "use TORCH_LOGS for execution diagnostics.",
+            self.od_config.diffusion_compile_dynamic,
+        )
 
     def load_weights(
         self,
@@ -736,12 +753,16 @@ class Magi2Pipeline(
 
     @contextmanager
     def _component_on_device(self, component: _Magi2StagedComponent):
-        component.load_to_device()
+        name = type(component.module).__name__
+        with torch.profiler.record_function(f"MAGI2/aux_load/{name}"):
+            component.load_to_device()
         try:
-            yield component.module
+            with torch.profiler.record_function(f"MAGI2/aux_compute/{name}"):
+                yield component.module
         finally:
             if self._offload_aux_after_use:
-                component.offload_to_cpu()
+                with torch.profiler.record_function(f"MAGI2/aux_offload/{name}"):
+                    component.offload_to_cpu()
 
     @contextmanager
     def _conditioning_memory_window(self):
@@ -992,10 +1013,27 @@ class Magi2Pipeline(
             ref_image_feat_len=ref_image_feat_len,
             ref_image_special_token_embedding=special,
         )
-        latent, audio_latent = self.sampler.sample(sampler_input)
+        # Load only after conditioning has released the text encoder. Keep the
+        # leading blocks on device for every sampler step, then release them
+        # before the video/audio decoders need their memory.
+        with self._resident_dit_layers_on_device():
+            latent, audio_latent = self.sampler.sample(sampler_input)
         video = self._decode_video(latent)
         audio = self._decode_audio(audio_latent)
         return video, audio
+
+    @contextmanager
+    def _resident_dit_layers_on_device(self):
+        controller = getattr(self, "_dlo_residency_controller", None)
+        try:
+            if controller is not None:
+                with torch.profiler.record_function("MAGI2/resident_load"):
+                    controller.load_resident_layers()
+            yield
+        finally:
+            if controller is not None:
+                with torch.profiler.record_function("MAGI2/resident_offload"):
+                    controller.offload_resident_layers()
 
     @torch.inference_mode()
     def forward(self, req: DiffusionRequestBatch) -> DiffusionOutput:

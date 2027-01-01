@@ -420,6 +420,7 @@ def _mh_moe_kernel(
     block_de: tl.constexpr,
     acc_dtype: tl.constexpr,
     deterministic: tl.constexpr = False,
+    preserve_eager_rounding: tl.constexpr = False,
 ):
     tile_id = tl.program_id(0)
     total_tiles = tl.load(cumulative_tiles_ptr + num_flat_experts)
@@ -473,11 +474,18 @@ def _mh_moe_kernel(
             )
             gate_acc += tl.dot(x_block, wg)
             up_acc += tl.dot(x_block, wu)
+        if preserve_eager_rounding:
+            # The native ROCm oracle materializes each projection in BF16.
+            gate_acc = gate_acc.to(x_ptr.dtype.element_ty).to(tl.float32)
+            up_acc = up_acc.to(x_ptr.dtype.element_ty).to(tl.float32)
         hidden = _swiglu7_kernel(gate_acc, up_acc, wd_ptr.dtype.element_ty)
         down = tl.load(
             wd_ptr + expert_i64 * stride_wd_e + de_offsets[:, None] * stride_wd_de + dh_offsets[None, :] * stride_wd_dh
         )
         output_acc += tl.dot(hidden, down)
+    if preserve_eager_rounding:
+        output_acc = output_acc.to(y_ptr.dtype.element_ty).to(tl.float32)
+        probabilities = probabilities.to(y_ptr.dtype.element_ty).to(tl.float32)
     output_acc = output_acc * probabilities[:, None]
 
     if deterministic:
@@ -527,6 +535,7 @@ def triton_mh_moe_forward(
     w_down: torch.Tensor,
     *,
     deterministic: bool = False,
+    preserve_eager_rounding: bool = False,
 ) -> torch.Tensor:
     """Fused gather/expert/scatter kernel for released MAGI dimensions."""
 
@@ -586,6 +595,8 @@ def triton_mh_moe_forward(
         block_de,
         tl.float32,
         deterministic,
+        preserve_eager_rounding,
+        enable_fp_fusion=not preserve_eager_rounding,
         num_stages=num_stages,
         num_warps=num_warps,
     )

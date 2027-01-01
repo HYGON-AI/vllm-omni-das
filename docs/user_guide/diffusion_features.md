@@ -301,3 +301,77 @@ Related cross-model and runtime features are documented separately:
   multi-stage omni/TTS models, and multi-stage diffusion models.
 - [Execution Modes and Streaming](diffusion/execution_modes.md) covers the
   diffusion runtime, including batching, step execution, and streaming output.
+
+### MAGI-2 ROCm expert execution
+
+On ROCm, MAGI-2 uses the shared Triton gather/expert/scatter kernel for
+BF16 experts with head dimensions divisible by 64 and intermediate dimensions
+divisible by 32. Routing and checkpoint weight storage retain the native path,
+including rank-local DLO mmap weights. The kernel reads the live gate, up, and
+down tensors without a persistent packed-weight copy.
+
+The ROCm specialization preserves the native BF16 rounding points after the
+gate/up projections, after the down projection, and for routing weights.
+Floating-point reduction order can still differ. `MAGI2_DETERMINISTIC=1` selects
+the existing staged scatter path. CPU, unsupported dtypes/dimensions, and calls
+inside graph compilation retain the pure-Torch reference path. Regional
+`torch.compile` continues to cover the transformer regions independently of
+this fused expert implementation.
+
+The ROCm MAGI-2 route-layout builder uses stable narrow-key sorting and CSR
+boundary searches instead of `bincount`, avoiding its host size-discovery
+synchronization. Routing probabilities, selected experts and stable route order
+are preserved.
+
+### MAGI-2 expert-parallel token split reuse
+
+In SP-only layouts, MoE layers reuse the current request's known CP token
+splits when the EP and CP process groups, ranks and sizes match, avoiding
+repeated size all-gathers and scalar reads. Other group layouts keep runtime
+discovery.
+
+### MAGI-2 auxiliary component staging
+
+MAGI-2 stages its text encoder and codecs independently from DiT layerwise
+offloading. For deployments with pageable CPU masters, pass
+`--custom-pipeline-args '{"magi2_aux_staging_buffer_mb": 128}'` to enable
+two bounded pinned staging slots per used auxiliary component. Each slot is
+at most the configured MiB size, capped by the largest component storage.
+The default `0` preserves direct loading; negative sizes are rejected.
+Existing pinned masters still copy directly. This option does not pin the
+entire text encoder, retain its device weights, cache prompt embeddings, or
+change the DiT DLO staging slots. CPU packing waits for a slot's previous
+H2D completion before reuse; compute waits for component loading to finish.
+Profile annotations separate `MAGI2/aux_load`, `MAGI2/aux_compute`, and
+`MAGI2/aux_offload` by component class. Tune the size on the target host and
+include component loading in end-to-end timing.
+
+### MAGI-2 ROCm FlashAttention
+
+ROCm MAGI-2 selects its packed FlashAttention implementation directly from
+the model layers, without an external launcher patch. Shared discovery keeps
+Aiter first, then tries the HCU `flash_attn` package and its interface submodule.
+Dense attention does not require optional sparse kernels.
+
+With Aiter, the wrapper uses softmax LSE for native learned-sink correction.
+With FlashAttention 2, it requests only the output for inputs without sinks and
+uses the reference implementation for learned sinks to avoid requesting dense
+attention probabilities. It uses FA for supported
+FP16/BF16 device inputs. Host tensors, empty inputs, unsupported dtypes, missing
+FA and positive `softcap` retain the reference implementation. Positive softcap
+is excluded because the current HCU wheel has not passed MAGI-2 validation for
+that parameter. Kernel execution failures propagate instead of silently falling
+back. `MAGI2_DETERMINISTIC=1` is forwarded to FA. Compile configuration remains
+independent. Remove legacy launch-time attention overrides when using this path.
+
+### MAGI-2 ROCm Qwen3.5 convolution
+
+MAGI-2 installs instance-local causal-convolution dispatch for its Transformers
+Qwen3.5 text encoder on ROCm. Optimized kernels are tried first. Only a runtime
+error explicitly reporting a missing device kernel image selects the existing
+PyTorch reference, remembered per device for that encoder. Other errors propagate.
+Host inputs use the reference and packed-sequence metadata is rejected there.
+Transformers module globals and unrelated Qwen instances remain unchanged.
+The scoped binding retains the upstream forward body and Accelerate hooks;
+an incompatible upstream injection point fails explicitly. Non-ROCm execution
+retains the original model dispatch. No external launcher is required.

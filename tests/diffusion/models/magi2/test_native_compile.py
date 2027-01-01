@@ -50,7 +50,8 @@ def test_compile_regions_fullgraph_matches_eager_bitwise() -> None:
     assert graphs == 7
 
 
-def test_pipeline_setup_compile_forwards_config_dynamic() -> None:
+def test_pipeline_setup_compile_forwards_config_dynamic(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
     from vllm_omni.diffusion.data import OmniDiffusionConfig
     from vllm_omni.diffusion.models.magi2.pipeline_magi2 import Magi2Pipeline
 
@@ -72,6 +73,8 @@ def test_pipeline_setup_compile_forwards_config_dynamic() -> None:
     pipeline.setup_compile()
 
     assert calls == [{"fullgraph": True, "dynamic": False, "options": {"emulate_precision_casts": True}}]
+    assert "regional torch.compile configured" in caplog.text
+    assert "lazy on first use" in caplog.text
 
 
 def test_pipeline_setup_compile_warns_when_granularity_is_not_regional(caplog: pytest.LogCaptureFixture) -> None:

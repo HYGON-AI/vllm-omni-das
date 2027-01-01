@@ -374,3 +374,11 @@ the current BF16 final-layout path.
 
 See the [Cosmos3 DistOffload recipe](https://github.com/vllm-project/vllm-omni/blob/main/recipes/cosmos3/Cosmos3-DistOffload.md)
 for an end-to-end example.
+
+## MAGI-2 denoising residency
+
+MAGI-2 supports `--dlo-resident-layers N` with rank-local DLO. Leading DiT
+blocks load after text conditioning, stay on device across all denoising steps,
+and release before video/audio decode, including on sampling failure. Residency
+removes repeated H2D for those blocks but consumes additional device memory.
+Choose N against the peak memory of the actual resolution and frame count.
