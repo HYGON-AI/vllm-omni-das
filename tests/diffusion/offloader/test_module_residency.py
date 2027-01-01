@@ -389,6 +389,22 @@ def test_bounded_staging_preserves_aliases_and_waits_for_reuse(monkeypatch, patc
     assert all(event.waits >= event.record_count for event in stager._staging_events)
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_staging_copies_typed_storage_as_bytes(patched_runtime, mocker, dtype):
+    master = torch.tensor([-1.5, 0.25, 512.0, -0.0], dtype=dtype)
+    destination = torch.zeros_like(master)
+    stager = PinnedModuleStager(
+        nn.Linear(1, 1, bias=False), torch.device("cpu"), pin_memory=False, staging_buffer_bytes=3
+    )
+    stager._groups[0].master = master
+    stager._staging_buffers = [torch.empty(3, dtype=torch.uint8) for _ in range(2)]
+    stager._staging_events = [mocker.Mock(), mocker.Mock()]
+
+    stager._copy_with_staging([destination])
+
+    assert torch.equal(destination.view(torch.uint8), master.view(torch.uint8))
+
+
 def test_bounded_staging_rejects_negative_capacity(patched_runtime):
     with pytest.raises(ValueError, match="non-negative"):
         PinnedModuleStager(nn.Linear(2, 2), torch.device("cpu"), pin_memory=False, staging_buffer_bytes=-1)

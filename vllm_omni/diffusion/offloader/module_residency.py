@@ -242,7 +242,7 @@ class PinnedModuleStager:
     def _copy_with_staging(self, device_storages: list[torch.Tensor]) -> None:
         # Two bounded slots overlap CPU packing with H2D. Wait for the previous
         # DMA before overwriting a slot, including across successive loads.
-        capacity = min(self.staging_buffer_bytes, max(group.master.numel() for group in self._groups))
+        capacity = min(self.staging_buffer_bytes, max(group.master.nbytes for group in self._groups))
         if capacity == 0:
             return
         if not self._staging_buffers or self._staging_buffers[0].numel() != capacity:
@@ -256,13 +256,15 @@ class PinnedModuleStager:
             if group.master.is_pinned():
                 destination.copy_(group.master, non_blocking=True)
                 continue
-            for offset in range(0, group.master.numel(), capacity):
-                length = min(capacity, group.master.numel() - offset)
+            source_bytes = group.master.view(torch.uint8)
+            destination_bytes = destination.view(torch.uint8)
+            for offset in range(0, source_bytes.nbytes, capacity):
+                length = min(capacity, source_bytes.nbytes - offset)
                 event = self._staging_events[slot]
                 event.synchronize()
                 staging = self._staging_buffers[slot][:length]
-                staging.copy_(group.master[offset : offset + length])
-                destination[offset : offset + length].copy_(staging, non_blocking=True)
+                staging.copy_(source_bytes[offset : offset + length])
+                destination_bytes[offset : offset + length].copy_(staging, non_blocking=True)
                 event.record(self.copy_stream)
                 slot = (slot + 1) % 2
 
